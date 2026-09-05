@@ -6,6 +6,8 @@
 async function loadEPGs() {
     try {
         const epgs = await apiCall('/api/epgs');
+        adminConfig = adminConfig || {};
+        adminConfig.epgs = epgs || [];
         renderEPGs(epgs || []);
     } catch (error) {
         document.getElementById('epgs-container').innerHTML =
@@ -76,6 +78,25 @@ function showEPGModal(epgIndex = null) {
     }
 
     showModal('epg-modal');
+}
+
+/**
+ * Opens Add EPG modal prefilled for HDHomeRun XMLTV.
+ * Prompts for tuner host/IP and sets the URL as hdhr://<host>.
+ */
+function showAddHDHomeRunEPGModal() {
+    const host = prompt('Enter HDHomeRun IP or hostname', '192.168.20.87');
+    if (host === null) return;
+
+    const trimmedHost = host.trim();
+    if (!trimmedHost) {
+        showNotification('HDHomeRun IP/hostname is required', 'danger');
+        return;
+    }
+
+    showEPGModal();
+    document.getElementById('epg-name').value = `HDHomeRun ${trimmedHost}`;
+    document.getElementById('epg-url').value = `hdhr://${trimmedHost}`;
 }
 
 /**

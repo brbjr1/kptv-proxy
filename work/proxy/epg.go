@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"kptv-proxy/work/config"
@@ -9,6 +10,7 @@ import (
 	"kptv-proxy/work/logger"
 	"kptv-proxy/work/schedulesdirect"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,50 @@ type epgSource struct {
 	url        string // full URL to fetch the XMLTV data from
 	name       string // human-readable name of the source for logging
 	sourceType string // origin category: "xc", "m3u8", or "manual"
+}
+
+func (sp *StreamProxy) resolveEPGURL(source epgSource) (string, error) {
+	raw := strings.TrimSpace(source.url)
+	if !strings.HasPrefix(strings.ToLower(raw), "hdhr://") {
+		return raw, nil
+	}
+
+	// hdhr://<ip-or-host> shortcut:
+	// 1) fetch DeviceAuth from http://<host>/discover.json
+	// 2) build SiliconDust XMLTV API URL
+	host := strings.TrimPrefix(raw, "hdhr://")
+	host = strings.TrimSuffix(host, "/")
+	if host == "" {
+		return "", fmt.Errorf("invalid HDHomeRun URL: %q", source.url)
+	}
+
+	discoverURL := fmt.Sprintf("http://%s/discover.json", host)
+	req, err := http.NewRequest("GET", discoverURL, nil)
+	if err != nil {
+		return "", err
+	}
+
+	resp, err := sp.HttpClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("discover request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("discover request returned HTTP %d", resp.StatusCode)
+	}
+
+	var discover struct {
+		DeviceAuth string `json:"DeviceAuth"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&discover); err != nil {
+		return "", fmt.Errorf("discover decode failed: %w", err)
+	}
+	if strings.TrimSpace(discover.DeviceAuth) == "" {
+		return "", fmt.Errorf("discover response missing DeviceAuth")
+	}
+
+	return fmt.Sprintf("https://api.hdhomerun.com/api/xmltv?DeviceAuth=%s",
+		neturl.QueryEscape(strings.TrimSpace(discover.DeviceAuth))), nil
 }
 
 // GetEPGSources aggregates all configured EPG data sources into a unified slice.
@@ -74,7 +120,13 @@ func (sp *StreamProxy) FetchEPGData(sources []epgSource) ([]string, []string) {
 
 			logger.Debug("{proxy/epg - FetchEPGData} Fetching from %s (%s)", source.name, source.sourceType)
 
-			req, err := http.NewRequest("GET", source.url, nil)
+			resolvedURL, err := sp.resolveEPGURL(source)
+			if err != nil {
+				logger.Error("{proxy/epg - FetchEPGData} Failed to resolve EPG URL for %s: %v", source.name, err)
+				return
+			}
+
+			req, err := http.NewRequest("GET", resolvedURL, nil)
 			if err != nil {
 				logger.Error("{proxy/epg - FetchEPGData} Failed to create request for %s: %v", source.name, err)
 				return
@@ -91,7 +143,7 @@ func (sp *StreamProxy) FetchEPGData(sources []epgSource) ([]string, []string) {
 				if err != nil {
 					logger.Warn("{proxy/epg - FetchEPGData} Attempt %d/%d failed for %s: %v", attempt, maxRetries, source.name, err)
 					time.Sleep(constants.Internal.EPGRetryBaseDelay)
-					req, _ = http.NewRequest("GET", source.url, nil)
+					req, _ = http.NewRequest("GET", resolvedURL, nil)
 					req.Header.Set("User-Agent", "KPTV-Proxy/1.0")
 					req.Header.Set("Accept-Encoding", "identity")
 					req.Header.Set("Connection", "close")
@@ -104,7 +156,7 @@ func (sp *StreamProxy) FetchEPGData(sources []epgSource) ([]string, []string) {
 				resp.Body.Close()
 				if attempt < maxRetries {
 					time.Sleep(constants.Internal.EPGRetryBaseDelay)
-					req, _ = http.NewRequest("GET", source.url, nil)
+					req, _ = http.NewRequest("GET", resolvedURL, nil)
 					req.Header.Set("User-Agent", "KPTV-Proxy/1.0")
 					req.Header.Set("Accept-Encoding", "identity")
 					req.Header.Set("Connection", "close")
@@ -150,7 +202,8 @@ func (sp *StreamProxy) FetchEPGData(sources []epgSource) ([]string, []string) {
 					break
 				}
 				end += start + len("</channel>")
-				channelChan <- docStr[start:end] + "\n"
+				channelXML := annotateXMLTVSource(docStr[start:end], "channel", source.name)
+				channelChan <- channelXML + "\n"
 				channelCount++
 				channelStart = end
 			}
@@ -169,7 +222,8 @@ func (sp *StreamProxy) FetchEPGData(sources []epgSource) ([]string, []string) {
 					break
 				}
 				end += start + len("</programme>")
-				programmeChan <- docStr[start:end] + "\n"
+				programmeXML := annotateXMLTVSource(docStr[start:end], "programme", source.name)
+				programmeChan <- programmeXML + "\n"
 				programmeCount++
 				progStart = end
 			}
@@ -217,6 +271,24 @@ func (sp *StreamProxy) FetchEPGData(sources []epgSource) ([]string, []string) {
 
 	logger.Debug("{proxy/epg - FetchEPGData} Fetch complete: %d total channels, %d total programmes", len(channels), len(programmes))
 	return channels, programmes
+}
+
+func annotateXMLTVSource(xmlSnippet, tag, sourceName string) string {
+	src := strings.TrimSpace(sourceName)
+	if src == "" {
+		return xmlSnippet
+	}
+	attrNeedle := `kptv-source="`
+	if strings.Contains(xmlSnippet, attrNeedle) {
+		return xmlSnippet
+	}
+	openTag := "<" + tag + " "
+	idx := strings.Index(xmlSnippet, openTag)
+	if idx != 0 {
+		return xmlSnippet
+	}
+	escaped := strings.ReplaceAll(src, `"`, "&quot;")
+	return strings.Replace(xmlSnippet, openTag, fmt.Sprintf(`<%s kptv-source="%s" `, tag, escaped), 1)
 }
 
 // FetchAndMergeEPG orchestrates the complete EPG aggregation pipeline: collecting

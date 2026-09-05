@@ -12,6 +12,15 @@
 
 A high-performance Go-based IPTV proxy server that intelligently aggregates streams from multiple sources, provides automatic channel deduplication, failover capabilities, and serves them through a unified M3U8 playlist with advanced streaming options including FFmpeg integration.
 
+## Local Deployment Notes (This Environment)
+
+- Container image is built with `ffmpeg` and `ffprobe` included; host binary bind-mounts are not required for this local build.
+- Auto-block alerts can be enabled via env vars:
+  - `KPTV_PUSHOVER_ENABLED=true`
+  - `KPTV_PUSHOVER_TOKEN=...`
+  - `KPTV_PUSHOVER_USER_KEY=...`
+- Current auto-block notification behavior triggers for `auto_blocked` events; manual "Mark as Dead" does not trigger notifications.
+
 ## Screenshots
 
 <p align="center">
@@ -269,6 +278,15 @@ services:
       start_period: 30s
 ```
 
+Timezone note: if you want container logs and UI timestamps to match host local time, add:
+
+```yaml
+    environment:
+      - TZ=America/Chicago
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+```
+
 ### Hardware Accelerated FFmpeg Setup
 
 For hardware-accelerated transcoding, FFmpeg reads and decodes using your GPU via VAAPI. This requires:
@@ -415,7 +433,7 @@ Quick copy buttons on each account card:
 
 ## FFmpeg Integration
 
-KPTV Proxy supports two streaming modes. In order to utilize FFmpeg, you must have it installed on your host machine and mount the binaries into the container.
+KPTV Proxy supports two streaming modes. Upstream deployments typically mount host FFmpeg binaries; this local environment uses an image that already includes FFmpeg/FFprobe.
 
 ### Go Restreaming Mode (Default)
 
@@ -839,8 +857,9 @@ KPTV Proxy will always remain free and open-source. If this project has enhanced
 
 **FFmpeg License Information:**
 
-- KPTV Proxy uses FFmpeg and FFprobe for stream processing and validation; they are not included in the container image
-- FFmpeg is used as an external binary mounted from the host
+- KPTV Proxy uses FFmpeg and FFprobe for stream processing and validation
+- In upstream examples, FFmpeg is mounted from host binaries
+- In this local environment, FFmpeg/FFprobe are included in the custom image build
 - FFmpeg source code: [https://ffmpeg.org/download.html](https://ffmpeg.org/download.html)
 - FFmpeg is licensed under LGPL v2.1 or later
 

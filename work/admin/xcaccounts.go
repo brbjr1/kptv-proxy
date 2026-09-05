@@ -29,10 +29,14 @@ func handleGetXCAccounts(sp *proxy.StreamProxy) http.HandlerFunc {
 			Name           string `json:"name"`
 			Username       string `json:"username"`
 			Password       string `json:"password"`
+			BaseURLOverride string `json:"baseURLOverride"`
+			M3USortField   string `json:"m3uSortField"`
+			M3USortDirection string `json:"m3uSortDirection"`
 			MaxConnections int    `json:"maxConnections"`
 			EnableLive     bool   `json:"enableLive"`
 			EnableSeries   bool   `json:"enableSeries"`
 			EnableVOD      bool   `json:"enableVOD"`
+			AllowedSources []string `json:"allowedSources"`
 		}
 
 		out := make([]xcAccountOut, len(accounts))
@@ -42,10 +46,14 @@ func handleGetXCAccounts(sp *proxy.StreamProxy) http.HandlerFunc {
 				Name:           a.Name,
 				Username:       a.Username,
 				Password:       a.Password,
+				BaseURLOverride: a.BaseURLOverride,
+				M3USortField:   a.M3USortField,
+				M3USortDirection: a.M3USortDirection,
 				MaxConnections: a.MaxCnx,
 				EnableLive:     a.EnableLive,
 				EnableSeries:   a.EnableSeries,
 				EnableVOD:      a.EnableVOD,
+				AllowedSources: a.AllowedSources,
 			}
 		}
 
@@ -77,10 +85,14 @@ func handleCreateXCAccount(sp *proxy.StreamProxy) http.HandlerFunc {
 			Name:         incoming.Name,
 			Username:     incoming.Username,
 			Password:     incoming.Password,
+			BaseURLOverride: incoming.BaseURLOverride,
+			M3USortField: incoming.M3USortField,
+			M3USortDirection: incoming.M3USortDirection,
 			MaxCnx:       incoming.MaxConnections,
 			EnableLive:   incoming.EnableLive,
 			EnableSeries: incoming.EnableSeries,
 			EnableVOD:    incoming.EnableVOD,
+			AllowedSources: incoming.AllowedSources,
 		})
 		if err != nil {
 			addLogEntry("error", fmt.Sprintf("Failed to create XC account: %v", err))
@@ -123,10 +135,14 @@ func handleUpdateXCAccount(sp *proxy.StreamProxy) http.HandlerFunc {
 			Name:         incoming.Name,
 			Username:     incoming.Username,
 			Password:     incoming.Password,
+			BaseURLOverride: incoming.BaseURLOverride,
+			M3USortField: incoming.M3USortField,
+			M3USortDirection: incoming.M3USortDirection,
 			MaxCnx:       incoming.MaxConnections,
 			EnableLive:   incoming.EnableLive,
 			EnableSeries: incoming.EnableSeries,
 			EnableVOD:    incoming.EnableVOD,
+			AllowedSources: incoming.AllowedSources,
 		}); err != nil {
 			addLogEntry("error", fmt.Sprintf("Failed to update XC account: %v", err))
 			http.Error(w, "Failed to update XC account", http.StatusInternalServerError)
@@ -179,10 +195,14 @@ func reloadXCAccounts(sp *proxy.StreamProxy) {
 			Name:           a.Name,
 			Username:       a.Username,
 			Password:       a.Password,
+			BaseURLOverride: a.BaseURLOverride,
+			M3USortField:   a.M3USortField,
+			M3USortDirection: a.M3USortDirection,
 			MaxConnections: a.MaxCnx,
 			EnableLive:     a.EnableLive,
 			EnableSeries:   a.EnableSeries,
 			EnableVOD:      a.EnableVOD,
+			AllowedSources: a.AllowedSources,
 		}
 	}
 }

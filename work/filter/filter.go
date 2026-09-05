@@ -149,9 +149,14 @@ func FilterStreams(streams []*types.Stream, source *config.SourceConfig, filterM
 // shouldIncludeStream determines if a stream should be included based on filters
 func shouldIncludeStream(stream *types.Stream, filter *CompiledFilter) bool {
 	streamName := strings.TrimSpace(strings.ToLower(stream.Name))
+	groupTitle := strings.TrimSpace(strings.ToLower(stream.Attributes["group-title"]))
+	tvgGroup := strings.TrimSpace(strings.ToLower(stream.Attributes["tvg-group"]))
+	// Match filters against both channel name and group metadata so users can include/exclude by groups.
+	// Put group fields first so anchored patterns (^) can target group names directly.
+	matchTarget := strings.TrimSpace(groupTitle + " " + tvgGroup + " " + streamName)
 	originalName := stream.Name
 	contentType := getContentType(stream)
-	logger.Debug("{filter - shouldIncludeStream} Evaluating stream: '%s', trimmed lowercase: '%s', content type: %s\n", originalName, streamName, contentType)
+	logger.Debug("{filter - shouldIncludeStream} Evaluating stream: '%s', target: '%s', content type: %s\n", originalName, matchTarget, contentType)
 
 	// Check include filters first - if any exist, stream must match at least one
 	var hasIncludeFilters bool
@@ -161,21 +166,21 @@ func shouldIncludeStream(stream *types.Stream, filter *CompiledFilter) bool {
 	case "live":
 		if filter.LiveInclude != nil {
 			hasIncludeFilters = true
-			matchesInclude = filter.LiveInclude.MatchString(streamName)
-			logger.Debug("{filter - shouldIncludeStream} Live include pattern exists, matches: %v (pattern tested against: '%s')\n", matchesInclude, streamName)
+			matchesInclude = filter.LiveInclude.MatchString(matchTarget)
+			logger.Debug("{filter - shouldIncludeStream} Live include pattern exists, matches: %v (pattern tested against: '%s')\n", matchesInclude, matchTarget)
 
 		}
 	case "series":
 		if filter.SeriesInclude != nil {
 			hasIncludeFilters = true
-			matchesInclude = filter.SeriesInclude.MatchString(streamName)
+			matchesInclude = filter.SeriesInclude.MatchString(matchTarget)
 			logger.Debug("{filter - shouldIncludeStream} Series include pattern exists, matches: %v\n", matchesInclude)
 
 		}
 	case "vod":
 		if filter.VODInclude != nil {
 			hasIncludeFilters = true
-			matchesInclude = filter.VODInclude.MatchString(streamName)
+			matchesInclude = filter.VODInclude.MatchString(matchTarget)
 			logger.Debug("{filter - shouldIncludeStream} VOD include pattern exists, matches: %v\n", matchesInclude)
 
 		}
@@ -193,22 +198,22 @@ func shouldIncludeStream(stream *types.Stream, filter *CompiledFilter) bool {
 	switch contentType {
 	case "live":
 		if filter.LiveExclude != nil {
-			if filter.LiveExclude.MatchString(streamName) {
+			if filter.LiveExclude.MatchString(matchTarget) {
 				logger.Debug("{filter - shouldIncludeStream} EXCLUDED by live exclude filter: '%s'\n", originalName)
 				return false
 			}
-			logger.Debug("{filter - shouldIncludeStream} Live exclude pattern exists but didn't match: '%s'\n", streamName)
+			logger.Debug("{filter - shouldIncludeStream} Live exclude pattern exists but didn't match: '%s'\n", matchTarget)
 		}
 	case "series":
 		if filter.SeriesExclude != nil {
-			if filter.SeriesExclude.MatchString(streamName) {
+			if filter.SeriesExclude.MatchString(matchTarget) {
 				logger.Debug("{filter - shouldIncludeStream} EXCLUDED by series exclude filter: '%s'\n", originalName)
 				return false
 			}
 		}
 	case "vod":
 		if filter.VODExclude != nil {
-			if filter.VODExclude.MatchString(streamName) {
+			if filter.VODExclude.MatchString(matchTarget) {
 				logger.Debug("{filter - shouldIncludeStream} EXCLUDED by VOD exclude filter: '%s'\n", originalName)
 				return false
 			}
@@ -253,7 +258,7 @@ func getContentType(stream *types.Stream) string {
 		switch {
 		case strings.Contains(groupLower, "series"):
 			return "series"
-		case strings.Contains(groupLower, "vod") || strings.Contains(groupLower, "movie"):
+		case strings.Contains(groupLower, "vod"):
 			return "vod"
 		case strings.Contains(groupLower, "live") || strings.Contains(groupLower, "tv"):
 			return "live"
@@ -268,7 +273,7 @@ func getContentType(stream *types.Stream) string {
 		switch {
 		case strings.Contains(groupLower, "series"):
 			return "series"
-		case strings.Contains(groupLower, "vod") || strings.Contains(groupLower, "movie"):
+		case strings.Contains(groupLower, "vod"):
 			return "vod"
 		case strings.Contains(groupLower, "live") || strings.Contains(groupLower, "tv"):
 			return "live"

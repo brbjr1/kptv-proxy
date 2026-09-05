@@ -62,7 +62,38 @@ func (r *Restream) streamWithFFmpeg(streamURL string) (bool, int64) {
 
 	// Add input URL and output format args
 	args = append(args, "-i", streamURL)
-	args = append(args, r.Config.FFmpegPreOutput...)
+
+	// Per-source transcoding profile has highest priority.
+	if source != nil && source.TranscodeEnabled {
+		args = append(args, buildSourceTranscodeArgs(source)...)
+		logger.Debug("{restream/ffmpeg - streamWithFFmpeg} Applying source transcode profile for source %s on channel %s", source.Name, r.Channel.Name)
+	} else if r.hasJellyfinClients() {
+		// For Jellyfin clients, normalize output to stable H264/AAC with regular keyframes.
+		// This reduces Jellyfin's repeated fallback attempts on problematic live channels.
+		jellyfinArgs := []string{
+			"-c:v", "libx264",
+			"-preset", "veryfast",
+			"-tune", "zerolatency",
+			"-profile:v", "main",
+			"-level:v", "4.0",
+			"-pix_fmt", "yuv420p",
+			"-g", "120",
+			"-keyint_min", "120",
+			"-sc_threshold", "0",
+			"-c:a", "aac",
+			"-ac", "2",
+			"-ar", "48000",
+			"-b:a", "128k",
+			"-f", "mpegts",
+			"-mpegts_flags", "+resend_headers",
+			"-max_interleave_delta", "0",
+		}
+		logger.Debug("{restream/ffmpeg - streamWithFFmpeg} Applying Jellyfin-normalized FFmpeg output args for channel %s", r.Channel.Name)
+		args = append(args, jellyfinArgs...)
+	} else {
+		args = append(args, r.Config.FFmpegPreOutput...)
+	}
+
 	args = append(args, "pipe:1")
 
 	logger.Debug("{restream/ffmpeg - streamWithFFmpeg} Command args for channel %s: %v", r.Channel.Name, args)
@@ -166,6 +197,15 @@ func (r *Restream) streamWithFFmpeg(streamURL string) (bool, int64) {
 		})
 
 		if clientCount == 0 {
+			nowUnix := time.Now().Unix()
+			graceUntil := r.NoClientGraceUntilUnix.Load()
+			if graceUntil > nowUnix {
+				logger.Debug("{restream/ffmpeg - streamWithFFmpeg} No clients for channel %s, holding stream during Jellyfin reconnect grace (%ds remaining)",
+					r.Channel.Name, graceUntil-nowUnix)
+				time.Sleep(100 * time.Millisecond)
+				continue
+			}
+
 			logger.Debug("{restream/ffmpeg - streamWithFFmpeg} No clients remaining for channel %s, stopping (total bytes: %d)",
 				r.Channel.Name, totalBytes)
 			return totalBytes > constants.Internal.StreamMinViableBytes, totalBytes
@@ -196,6 +236,15 @@ func (r *Restream) streamWithFFmpeg(streamURL string) (bool, int64) {
 			// Distribute data to all connected clients
 			activeClients := r.DistributeToClients(data)
 			if activeClients == 0 {
+				nowUnix := time.Now().Unix()
+				graceUntil := r.NoClientGraceUntilUnix.Load()
+				if graceUntil > nowUnix {
+					logger.Debug("{restream/ffmpeg - streamWithFFmpeg} No active clients after distribution for channel %s, holding during Jellyfin reconnect grace (%ds remaining)",
+						r.Channel.Name, graceUntil-nowUnix)
+					time.Sleep(100 * time.Millisecond)
+					continue
+				}
+
 				logger.Debug("{restream/ffmpeg - streamWithFFmpeg} No active clients after distribution for channel %s", r.Channel.Name)
 				return totalBytes > constants.Internal.StreamMinViableBytes, totalBytes
 			}
@@ -250,4 +299,39 @@ func (r *Restream) streamWithFFmpeg(streamURL string) (bool, int64) {
 		// Successful read with no errors - reset counter
 		consecutiveErrors = 0
 	}
+}
+
+func buildSourceTranscodeArgs(source *config.SourceConfig) []string {
+	args := []string{
+		"-c:v", "libx264",
+		"-preset", "veryfast",
+		"-tune", "zerolatency",
+		"-profile:v", "high",
+		"-level:v", "4.2",
+		"-pix_fmt", "yuv420p",
+		"-b:v", "6M",
+		"-maxrate", "7M",
+		"-bufsize", "12M",
+		"-g", "120",
+		"-keyint_min", "120",
+		"-sc_threshold", "0",
+	}
+
+	switch strings.TrimSpace(strings.ToLower(source.TranscodeResolution)) {
+	case "1080", "1080p":
+		args = append(args, "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease")
+	case "720", "720p":
+		args = append(args, "-vf", "scale=1280:720:force_original_aspect_ratio=decrease")
+	}
+
+	args = append(args,
+		"-c:a", "aac",
+		"-ac", "2",
+		"-ar", "48000",
+		"-b:a", "128k",
+		"-f", "mpegts",
+		"-mpegts_flags", "+resend_headers",
+		"-max_interleave_delta", "0",
+	)
+	return args
 }

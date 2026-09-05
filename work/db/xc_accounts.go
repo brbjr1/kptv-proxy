@@ -3,6 +3,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"kptv-proxy/work/logger"
 )
 
@@ -12,17 +13,21 @@ type XCAccount struct {
 	Name         string
 	Username     string
 	Password     string
+	BaseURLOverride string
+	M3USortField string
+	M3USortDirection string
 	MaxCnx       int
 	EnableLive   bool
 	EnableSeries bool
 	EnableVOD    bool
+	AllowedSources []string
 }
 
 // GetAllXCAccounts returns every XC output account row.
 func GetAllXCAccounts() ([]XCAccount, error) {
 	rows, err := Get().Query(`
 		SELECT id, name, uname, pword, max_cnx,
-		       enable_live, enable_series, enable_vod
+		       base_url_override, m3u_sort_field, m3u_sort_direction, enable_live, enable_series, enable_vod, allowed_sources
 		FROM kp_xc_accounts
 		ORDER BY id ASC`)
 	if err != nil {
@@ -38,7 +43,7 @@ func GetAllXCAccounts() ([]XCAccount, error) {
 func GetXCAccount(id int64) (XCAccount, error) {
 	row := Get().QueryRow(`
 		SELECT id, name, uname, pword, max_cnx,
-		       enable_live, enable_series, enable_vod
+		       base_url_override, m3u_sort_field, m3u_sort_direction, enable_live, enable_series, enable_vod, allowed_sources
 		FROM kp_xc_accounts WHERE id = ?`, id)
 
 	var a XCAccount
@@ -54,7 +59,7 @@ func GetXCAccount(id int64) (XCAccount, error) {
 func GetXCAccountByCredentials(username, password string) (XCAccount, error) {
 	row := Get().QueryRow(`
 		SELECT id, name, uname, pword, max_cnx,
-		       enable_live, enable_series, enable_vod
+		       base_url_override, m3u_sort_field, m3u_sort_direction, enable_live, enable_series, enable_vod, allowed_sources
 		FROM kp_xc_accounts
 		WHERE uname = ? AND pword = ?`, username, password)
 
@@ -70,10 +75,11 @@ func GetXCAccountByCredentials(username, password string) (XCAccount, error) {
 func InsertXCAccount(a XCAccount) (int64, error) {
 	res, err := Get().Exec(`
 		INSERT INTO kp_xc_accounts
-			(name, uname, pword, max_cnx, enable_live, enable_series, enable_vod)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		a.Name, a.Username, a.Password, a.MaxCnx,
+			(name, uname, pword, base_url_override, m3u_sort_field, m3u_sort_direction, max_cnx, enable_live, enable_series, enable_vod, allowed_sources)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.Name, a.Username, a.Password, a.BaseURLOverride, a.M3USortField, a.M3USortDirection, a.MaxCnx,
 		boolToInt(a.EnableLive), boolToInt(a.EnableSeries), boolToInt(a.EnableVOD),
+		mustJSON(a.AllowedSources),
 	)
 	if err != nil {
 		logger.Error("{db/xc_accounts - InsertXCAccount} %v", err)
@@ -86,11 +92,12 @@ func InsertXCAccount(a XCAccount) (int64, error) {
 func UpdateXCAccount(a XCAccount) error {
 	_, err := Get().Exec(`
 		UPDATE kp_xc_accounts SET
-			name=?, uname=?, pword=?, max_cnx=?,
-			enable_live=?, enable_series=?, enable_vod=?
+			name=?, uname=?, pword=?, base_url_override=?, m3u_sort_field=?, m3u_sort_direction=?, max_cnx=?,
+			enable_live=?, enable_series=?, enable_vod=?, allowed_sources=?
 		WHERE id=?`,
-		a.Name, a.Username, a.Password, a.MaxCnx,
+		a.Name, a.Username, a.Password, a.BaseURLOverride, a.M3USortField, a.M3USortDirection, a.MaxCnx,
 		boolToInt(a.EnableLive), boolToInt(a.EnableSeries), boolToInt(a.EnableVOD),
+		mustJSON(a.AllowedSources),
 		a.ID,
 	)
 	if err != nil {
@@ -114,9 +121,10 @@ func scanXCAccounts(rows *sql.Rows) ([]XCAccount, error) {
 	for rows.Next() {
 		var a XCAccount
 		var live, series, vod int
+		var allowedSourcesRaw string
 		if err := rows.Scan(
-			&a.ID, &a.Name, &a.Username, &a.Password, &a.MaxCnx,
-			&live, &series, &vod,
+			&a.ID, &a.Name, &a.Username, &a.Password, &a.MaxCnx, &a.BaseURLOverride, &a.M3USortField, &a.M3USortDirection,
+			&live, &series, &vod, &allowedSourcesRaw,
 		); err != nil {
 			logger.Error("{db/xc_accounts - scanXCAccounts} scan failed: %v", err)
 			return nil, err
@@ -124,6 +132,7 @@ func scanXCAccounts(rows *sql.Rows) ([]XCAccount, error) {
 		a.EnableLive = live == 1
 		a.EnableSeries = series == 1
 		a.EnableVOD = vod == 1
+		a.AllowedSources = parseJSONSources(allowedSourcesRaw)
 		accounts = append(accounts, a)
 	}
 	return accounts, rows.Err()
@@ -132,16 +141,40 @@ func scanXCAccounts(rows *sql.Rows) ([]XCAccount, error) {
 // scanXCAccount scans a single *sql.Row into an XCAccount.
 func scanXCAccount(row *sql.Row, a *XCAccount) error {
 	var live, series, vod int
+	var allowedSourcesRaw string
 	if err := row.Scan(
-		&a.ID, &a.Name, &a.Username, &a.Password, &a.MaxCnx,
-		&live, &series, &vod,
+		&a.ID, &a.Name, &a.Username, &a.Password, &a.MaxCnx, &a.BaseURLOverride, &a.M3USortField, &a.M3USortDirection,
+		&live, &series, &vod, &allowedSourcesRaw,
 	); err != nil {
 		return err
 	}
 	a.EnableLive = live == 1
 	a.EnableSeries = series == 1
 	a.EnableVOD = vod == 1
+	a.AllowedSources = parseJSONSources(allowedSourcesRaw)
 	return nil
+}
+
+func parseJSONSources(raw string) []string {
+	if raw == "" {
+		return []string{}
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return []string{}
+	}
+	return out
+}
+
+func mustJSON(v []string) string {
+	if v == nil {
+		return "[]"
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
 }
 
 // boolToInt converts a bool to SQLite's integer representation (0 or 1).

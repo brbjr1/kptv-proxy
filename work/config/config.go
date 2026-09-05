@@ -34,6 +34,7 @@ type SDAccount struct {
 type Config struct {
 	BaseURL               string            `json:"baseURL"`
 	BufferSizePerStream   int64             `json:"bufferSizePerStream"`
+	JellyfinReconnectGrace time.Duration    `json:"jellyfinReconnectGrace"`
 	CacheEnabled          bool              `json:"cacheEnabled"`
 	CacheDuration         time.Duration     `json:"cacheDuration"`
 	ImportRefreshInterval time.Duration     `json:"importRefreshInterval"`
@@ -80,6 +81,12 @@ type SourceConfig struct {
 	SeriesExcludeRegex     string        `json:"seriesExcludeRegex,omitempty"`
 	VODIncludeRegex        string        `json:"vodIncludeRegex,omitempty"`
 	VODExcludeRegex        string        `json:"vodExcludeRegex,omitempty"`
+	TranscodeEnabled       bool          `json:"transcodeEnabled,omitempty"`
+	TranscodeResolution    string        `json:"transcodeResolution,omitempty"`
+	UseSourceChannelNumber bool          `json:"useSourceChannelNumber,omitempty"`
+	StartingChannelNumber  int           `json:"startingChannelNumber,omitempty"`
+	EPGSources             []string      `json:"epgSources,omitempty"`
+	GroupMap               map[string]string `json:"groupMap,omitempty"`
 	EPGURL                 string        `json:"-"`
 }
 
@@ -89,10 +96,14 @@ type XCOutputAccount struct {
 	Name           string       `json:"name"`
 	Username       string       `json:"username"`
 	Password       string       `json:"password"`
+	BaseURLOverride string      `json:"baseURLOverride,omitempty"`
+	M3USortField   string       `json:"m3uSortField,omitempty"`
+	M3USortDirection string     `json:"m3uSortDirection,omitempty"`
 	MaxConnections int          `json:"maxConnections"`
 	EnableLive     bool         `json:"enableLive"`
 	EnableSeries   bool         `json:"enableSeries"`
 	EnableVOD      bool         `json:"enableVOD"`
+	AllowedSources []string     `json:"allowedSources,omitempty"`
 	ActiveConns    atomic.Int32 `json:"-"`
 }
 
@@ -125,11 +136,18 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 		SeriesExcludeRegex     string `json:"seriesExcludeRegex"`
 		VODIncludeRegex        string `json:"vodIncludeRegex"`
 		VODExcludeRegex        string `json:"vodExcludeRegex"`
+		TranscodeEnabled       bool   `json:"transcodeEnabled"`
+		TranscodeResolution    string `json:"transcodeResolution"`
+		UseSourceChannelNumber bool   `json:"useSourceChannelNumber"`
+		StartingChannelNumber  int    `json:"startingChannelNumber"`
+		EPGSources             []string `json:"epgSources"`
+		GroupMap               map[string]string `json:"groupMap"`
 	}
 
 	aux := &struct {
 		BaseURL               string        `json:"baseURL"`
 		BufferSizePerStream   int64         `json:"bufferSizePerStream"`
+		JellyfinReconnectGrace string       `json:"jellyfinReconnectGrace"`
 		CacheEnabled          bool          `json:"cacheEnabled"`
 		CacheDuration         string        `json:"cacheDuration"`
 		ImportRefreshInterval string        `json:"importRefreshInterval"`
@@ -169,6 +187,11 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 	c.FFmpegPreOutput = aux.FFmpegPreOutput
 
 	var err error
+	if aux.JellyfinReconnectGrace != "" {
+		if c.JellyfinReconnectGrace, err = time.ParseDuration(aux.JellyfinReconnectGrace); err != nil {
+			return fmt.Errorf("invalid jellyfinReconnectGrace: %w", err)
+		}
+	}
 	if aux.CacheDuration != "" {
 		if c.CacheDuration, err = time.ParseDuration(aux.CacheDuration); err != nil {
 			return fmt.Errorf("invalid cacheDuration: %w", err)
@@ -211,6 +234,12 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 			SeriesExcludeRegex:     s.SeriesExcludeRegex,
 			VODIncludeRegex:        s.VODIncludeRegex,
 			VODExcludeRegex:        s.VODExcludeRegex,
+			TranscodeEnabled:       s.TranscodeEnabled,
+			TranscodeResolution:    s.TranscodeResolution,
+			UseSourceChannelNumber: s.UseSourceChannelNumber,
+			StartingChannelNumber:  s.StartingChannelNumber,
+			EPGSources:             s.EPGSources,
+			GroupMap:               s.GroupMap,
 		}
 		if s.MaxStreamTimeout != "" {
 			if c.Sources[i].MaxStreamTimeout, err = time.ParseDuration(s.MaxStreamTimeout); err != nil {
@@ -282,6 +311,11 @@ func loadFromDB() (*Config, error) {
 	if v, ok := settings["bufferSizePerStream"]; ok {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 			cfg.BufferSizePerStream = n
+		}
+	}
+	if v, ok := settings["jellyfinReconnectGrace"]; ok {
+		if d, err := time.ParseDuration(v); err == nil {
+			cfg.JellyfinReconnectGrace = d
 		}
 	}
 	if v, ok := settings["cacheEnabled"]; ok {
@@ -402,6 +436,12 @@ func loadSourcesFromDB() ([]SourceConfig, error) {
 			SeriesExcludeRegex:     r.SeriesExcRegex,
 			VODIncludeRegex:        r.VODIncRegex,
 			VODExcludeRegex:        r.VODExcRegex,
+			TranscodeEnabled:       r.TranscodeEnabled,
+			TranscodeResolution:    r.TranscodeResolution,
+			UseSourceChannelNumber: r.UseSourceChannelNumber,
+			StartingChannelNumber:  r.StartingChannelNumber,
+			EPGSources:             r.EPGSources,
+			GroupMap:               r.GroupMap,
 		})
 	}
 	return sources, nil
@@ -436,10 +476,14 @@ func loadXCAccountsFromDB() ([]XCOutputAccount, error) {
 			Name:           r.Name,
 			Username:       r.Username,
 			Password:       r.Password,
+			BaseURLOverride: r.BaseURLOverride,
+			M3USortField:   r.M3USortField,
+			M3USortDirection: r.M3USortDirection,
 			MaxConnections: r.MaxCnx,
 			EnableLive:     r.EnableLive,
 			EnableSeries:   r.EnableSeries,
 			EnableVOD:      r.EnableVOD,
+			AllowedSources: r.AllowedSources,
 		})
 	}
 	return accounts, nil
@@ -470,6 +514,7 @@ func PersistConfig(cfg *Config) error {
 	settings := map[string]string{
 		"baseURL":               cfg.BaseURL,
 		"bufferSizePerStream":   strconv.FormatInt(cfg.BufferSizePerStream, 10),
+		"jellyfinReconnectGrace": cfg.JellyfinReconnectGrace.String(),
 		"cacheEnabled":          strconv.FormatBool(cfg.CacheEnabled),
 		"cacheDuration":         cfg.CacheDuration.String(),
 		"importRefreshInterval": cfg.ImportRefreshInterval.String(),
@@ -524,6 +569,12 @@ func syncSourcesToDB(sources []SourceConfig) error {
 			SeriesExcRegex: s.SeriesExcludeRegex,
 			VODIncRegex:    s.VODIncludeRegex,
 			VODExcRegex:    s.VODExcludeRegex,
+			TranscodeEnabled: s.TranscodeEnabled,
+			TranscodeResolution: s.TranscodeResolution,
+			UseSourceChannelNumber: s.UseSourceChannelNumber,
+			StartingChannelNumber: s.StartingChannelNumber,
+			EPGSources: s.EPGSources,
+			GroupMap: s.GroupMap,
 		}); err != nil {
 			return err
 		}
@@ -558,10 +609,14 @@ func syncXCAccountsToDB(accounts []XCOutputAccount) error {
 			Name:         a.Name,
 			Username:     a.Username,
 			Password:     a.Password,
+			BaseURLOverride: a.BaseURLOverride,
+			M3USortField: a.M3USortField,
+			M3USortDirection: a.M3USortDirection,
 			MaxCnx:       a.MaxConnections,
 			EnableLive:   a.EnableLive,
 			EnableSeries: a.EnableSeries,
 			EnableVOD:    a.EnableVOD,
+			AllowedSources: a.AllowedSources,
 		}); err != nil {
 			return err
 		}
@@ -594,6 +649,7 @@ func getDefaultConfig() *Config {
 	return &Config{
 		BaseURL:               "http://localhost:8080",
 		BufferSizePerStream:   1,
+		JellyfinReconnectGrace: 20 * time.Second,
 		CacheEnabled:          true,
 		CacheDuration:         30 * time.Minute,
 		ImportRefreshInterval: 12 * time.Hour,
@@ -621,6 +677,9 @@ func validateAndSetDefaults(config *Config) {
 	}
 	if config.BufferSizePerStream <= 0 {
 		config.BufferSizePerStream = 1
+	}
+	if config.JellyfinReconnectGrace <= 0 {
+		config.JellyfinReconnectGrace = 20 * time.Second
 	}
 	if config.CacheDuration <= 0 {
 		config.CacheDuration = 30 * time.Minute

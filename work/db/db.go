@@ -85,7 +85,13 @@ func initSchema(db *sql.DB) error {
 		series_inc_regex TEXT    NOT NULL DEFAULT '',
 		series_exc_regex TEXT    NOT NULL DEFAULT '',
 		vod_inc_regex    TEXT    NOT NULL DEFAULT '',
-		vod_exc_regex    TEXT    NOT NULL DEFAULT ''
+		vod_exc_regex    TEXT    NOT NULL DEFAULT '',
+		transcode_enabled INTEGER NOT NULL DEFAULT 0,
+		transcode_resolution TEXT NOT NULL DEFAULT '',
+		use_source_channel_number INTEGER NOT NULL DEFAULT 0,
+		starting_channel_number INTEGER NOT NULL DEFAULT 0,
+		epg_sources      TEXT    NOT NULL DEFAULT '[]',
+		group_map        TEXT    NOT NULL DEFAULT '{}'
 	);
 
 	CREATE TABLE IF NOT EXISTS kp_epgs (
@@ -100,10 +106,14 @@ func initSchema(db *sql.DB) error {
 		name          TEXT    NOT NULL,
 		uname         TEXT    NOT NULL,
 		pword         TEXT    NOT NULL,
+		base_url_override TEXT NOT NULL DEFAULT '',
+		m3u_sort_field TEXT NOT NULL DEFAULT '',
+		m3u_sort_direction TEXT NOT NULL DEFAULT '',
 		max_cnx       INTEGER NOT NULL DEFAULT 10,
 		enable_live   INTEGER NOT NULL DEFAULT 1,
 		enable_series INTEGER NOT NULL DEFAULT 0,
-		enable_vod    INTEGER NOT NULL DEFAULT 0
+		enable_vod    INTEGER NOT NULL DEFAULT 0,
+		allowed_sources TEXT NOT NULL DEFAULT '[]'
 	);
 
 	CREATE TABLE IF NOT EXISTS kp_sd_accounts (
@@ -155,5 +165,52 @@ func initSchema(db *sql.DB) error {
 	CREATE INDEX IF NOT EXISTS idx_tokens_hash    ON kp_api_tokens(token_hash);
 	`)
 
+	if err != nil {
+		return err
+	}
+
+	// Backward-compatible schema upgrades for existing installations.
+	_ = ensureColumn(db, "kp_sources", "transcode_enabled", "ALTER TABLE kp_sources ADD COLUMN transcode_enabled INTEGER NOT NULL DEFAULT 0")
+	_ = ensureColumn(db, "kp_sources", "transcode_resolution", "ALTER TABLE kp_sources ADD COLUMN transcode_resolution TEXT NOT NULL DEFAULT ''")
+	_ = ensureColumn(db, "kp_sources", "use_source_channel_number", "ALTER TABLE kp_sources ADD COLUMN use_source_channel_number INTEGER NOT NULL DEFAULT 0")
+	_ = ensureColumn(db, "kp_sources", "starting_channel_number", "ALTER TABLE kp_sources ADD COLUMN starting_channel_number INTEGER NOT NULL DEFAULT 0")
+	_ = ensureColumn(db, "kp_sources", "epg_sources", "ALTER TABLE kp_sources ADD COLUMN epg_sources TEXT NOT NULL DEFAULT '[]'")
+	_ = ensureColumn(db, "kp_sources", "group_map", "ALTER TABLE kp_sources ADD COLUMN group_map TEXT NOT NULL DEFAULT '{}'")
+	_ = ensureColumn(db, "kp_xc_accounts", "base_url_override", "ALTER TABLE kp_xc_accounts ADD COLUMN base_url_override TEXT NOT NULL DEFAULT ''")
+	_ = ensureColumn(db, "kp_xc_accounts", "m3u_sort_field", "ALTER TABLE kp_xc_accounts ADD COLUMN m3u_sort_field TEXT NOT NULL DEFAULT ''")
+	_ = ensureColumn(db, "kp_xc_accounts", "m3u_sort_direction", "ALTER TABLE kp_xc_accounts ADD COLUMN m3u_sort_direction TEXT NOT NULL DEFAULT ''")
+	_ = ensureColumn(db, "kp_xc_accounts", "allowed_sources", "ALTER TABLE kp_xc_accounts ADD COLUMN allowed_sources TEXT NOT NULL DEFAULT '[]'")
+
+	return nil
+}
+
+func ensureColumn(db *sql.DB, tableName, columnName, alterSQL string) error {
+	rows, err := db.Query(`PRAGMA table_info(` + tableName + `)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	var (
+		cid       int
+		name      string
+		ctype     string
+		notnull   int
+		dfltValue sql.NullString
+		pk        int
+	)
+	for rows.Next() {
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dfltValue, &pk); err != nil {
+			return err
+		}
+		if name == columnName {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	_, err = db.Exec(alterSQL)
 	return err
 }

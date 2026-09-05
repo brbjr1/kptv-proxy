@@ -98,6 +98,9 @@ type Restreamer struct {
 	Stats                   *StreamStats                               // setup the stats
 	Switching               atomic.Bool                                // watcher-initiated switch in progress, prevents premature stopStream
 	SwitchNotify            chan struct{}                              // closed on watcher switch to force client reconnection
+	PendingStopMu           sync.Mutex                                 // guards delayed stop timer lifecycle
+	PendingStopTimer        *time.Timer                                // optional delayed stop timer (Jellyfin-only reconnect grace)
+	NoClientGraceUntilUnix  atomic.Int64                               // unix timestamp until which zero-client gaps are tolerated (Jellyfin reconnect grace)
 
 }
 
@@ -116,6 +119,7 @@ type RestreamClient struct {
 	Flusher  http.Flusher        // HTTP flusher interface for real-time data streaming without buffering delays
 	Done     chan bool           // Completion signal channel for coordinated client disconnection and cleanup
 	LastSeen atomic.Int64        // Atomic Unix timestamp of most recent client activity for inactivity detection
+	IsJellyfin bool              // true when this client was identified as Jellyfin at connection time
 }
 
 // StreamHealthData contains comprehensive stream quality and format information

@@ -1,0 +1,182 @@
+# KPTV Proxy Local Customizations
+
+This document tracks all known local divergence from upstream `kpirnie/kptv-proxy`.
+
+## Why this exists
+
+This repo is intentionally customized for this environment. Pulling upstream without reviewing these deltas can break:
+
+- provider grouping behavior
+- include/exclude group filters
+- stream variant selection for direct Xtream TS URLs
+- FFmpeg mode availability
+- fallback video behavior
+
+## Tracked repo-level diffs from upstream
+
+These are code or build changes currently present in the working tree.
+
+### `Dockerfile`
+
+- Added package install: `ffmpeg`
+- Why:
+  - FFmpeg mode previously failed with `exec: "ffmpeg": executable file not found`.
+  - Debian FFmpeg package also provides `ffprobe`, needed by stream analysis paths.
+
+### `work/filter/filter.go`
+
+- Changed filter target from channel-name-only to combined fields:
+  - `group-title`
+  - `tvg-group`
+  - `stream name`
+- Group fields are ordered first to support anchored regex patterns (`^`) matching group names.
+- Why:
+  - Group-based filtering was unreliable when only matching on stream names.
+
+### `work/parser/xtremecodes.go`
+
+- Added `XCCategory` type and `fetchXCCategories(...)`.
+- Pulls category names from Xtream endpoints:
+  - `get_live_categories`
+  - `get_series_categories`
+- Updated batch workers to:
+  - use category names for `group-title`
+  - build regex target as `group + streamName` (group-first)
+  - apply include/exclude against that target
+- Fallback behavior remains for missing categories (`live`/`series`/`vod` buckets).
+- Why:
+  - Upstream category metadata was not being preserved as desired for this provider.
+
+### `work/restream/restream.go`
+
+- Added `shouldBypassVariantHandling(streamURL string) bool`.
+- In `StreamFromSource`, direct Xtream live TS URLs (`/live/...*.ts`) bypass variant/master handling and stream directly via `streamFromURL`.
+- Why:
+  - Variant/tracking resolution could redirect to undesirable variants for some channels.
+
+### `work/notify/pushover.go`
+
+- Added Pushover notifier helper for auto-block events.
+- Reads runtime env vars:
+  - `KPTV_PUSHOVER_ENABLED`
+  - `KPTV_PUSHOVER_TOKEN`
+  - `KPTV_PUSHOVER_USER_KEY`
+- Sends a notification when a stream is auto-blocked with:
+  - channel name
+  - stream index
+  - source name
+  - failure count/threshold
+
+### `work/stream/stream.go`
+
+- Added async notification hook after successful `auto_blocked` dead-stream mark.
+- Notification trigger currently applies to `auto_blocked` flow (not manual "mark dead" action).
+
+### `work/constants/internal.go`
+
+- Changed `PasswordMinLength` from `12` to `6`.
+- Why:
+  - Align local admin auth policy with desired operational requirement (minimum 6 characters).
+
+### `work/users/handlers.go`
+
+- Updated change-password validation to use `constants.Internal.PasswordMinLength` instead of hardcoded `8`.
+- Why:
+  - Ensures registration and password-change flows enforce a single shared minimum length rule.
+
+### `static/register.html`
+
+- Updated registration form password input from `minlength="8"` to `minlength="6"`.
+- Updated helper text from `Minimum 8 characters` to `Minimum 6 characters`.
+- Why:
+  - Keep UI validation/messages aligned with backend auth policy.
+
+### `README_LOCAL_CUSTOMIZATIONS.md`
+
+- Local maintenance runbook (this file).
+
+## Runtime-only customizations (DB/container state)
+
+These are not fully represented by git changes alone.
+
+### DB settings in `/settings/kptv.db`
+
+- FFmpeg global settings:
+  - `ffmpegMode`: enabled
+  - `ffmpegPreInput`: empty
+  - `ffmpegPreOutput`: `-c copy -f mpegts -mpegts_flags +resend_headers -max_interleave_delta 0`
+- Sapphire source filtering:
+  - include regex keeps US groups/channels
+  - exclude regex currently removes:
+    - `US - Locals`
+    - `US - Music`
+- Sapphire HTTP headers:
+  - `User-Agent`: `VLC/3.0.18 LibVLC/3.0.18`
+  - `Origin`: blank
+  - `Referrer`: blank
+  - header strategy remains "minimum required", because custom headers can alter upstream behavior
+
+### Auth policy/runtime notes
+
+- Current backend minimum admin password length: `6`.
+- Verified runtime behavior:
+  - admin password change endpoint accepts new 6-character+ passwords
+  - login validated with updated password
+
+### Container environment overrides
+
+- Pushover alerts enabled in container env:
+  - `KPTV_PUSHOVER_ENABLED=true`
+  - `KPTV_PUSHOVER_TOKEN=...`
+  - `KPTV_PUSHOVER_USER_KEY=...`
+- Verified by live API test (`status: 1`) from inside the running container.
+
+### Container timezone overrides
+
+- Added container env:
+  - `TZ=America/Chicago`
+- Added bind mount:
+  - `/etc/localtime:/etc/localtime:ro`
+- Why:
+  - Keep container/UI/log timestamps aligned with host local time (CDT/CST) instead of UTC.
+
+### Container filesystem change
+
+- `/static/loading.ts` replaced in running container with English fallback clip.
+- This is not guaranteed to survive image/container recreation unless automated.
+
+## Current image/runtime shape
+
+- Image tag in use: `kptv-proxy:local`
+- Container name: `kptv-proxy`
+- Port mapping: `8090 -> 8080`
+- Persisted volume: `/mnt/cache/appdata/kptv-proxy -> /settings`
+- Restart policy: `always`
+
+## Safe upstream update workflow
+
+1. Fetch latest upstream.
+2. Create integration branch from current local branch.
+3. Merge/rebase upstream.
+4. Re-apply/verify all deltas listed above.
+5. Rebuild image and recreate container.
+6. Run validation checklist before promoting.
+
+## Validation checklist after updates
+
+- `docker exec kptv-proxy which ffmpeg`
+- `docker exec kptv-proxy which ffprobe`
+- Confirm playlist groups are expected (and excluded groups remain excluded)
+- Play at least:
+  - `US | CNN`
+  - `US | TBS`
+- Confirm no unexpected endless fallback loop to `/static/loading.ts`
+
+## Suggested hardening
+
+- Bake desired fallback clip into image build instead of manual container copy.
+- Keep this file updated whenever:
+  - a `.go`/`Dockerfile` patch is added or removed
+  - DB defaults change for production
+  - operational assumptions change for provider behavior
+

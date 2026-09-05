@@ -65,7 +65,8 @@ func HandleStream(sp *proxy.StreamProxy) http.HandlerFunc {
 		password := vars["password"]
 		safeName := vars["channel"]
 
-		if findXCAccount(sp.Config, username, password) == nil {
+		account := findXCAccount(sp.Config, username, password)
+		if account == nil {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -75,6 +76,10 @@ func HandleStream(sp *proxy.StreamProxy) http.HandlerFunc {
 		if !exists {
 			logger.Error("{handlers - HandleStream} Channel not found: %s", channelName)
 			http.Error(w, "Channel not found", http.StatusNotFound)
+			return
+		}
+		if !sp.CanAccountAccessChannel(account, channel) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
 

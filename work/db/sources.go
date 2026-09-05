@@ -3,6 +3,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"kptv-proxy/work/logger"
 )
 
@@ -31,6 +32,12 @@ type Source struct {
 	SeriesExcRegex string
 	VODIncRegex    string
 	VODExcRegex    string
+	TranscodeEnabled    bool
+	TranscodeResolution string
+	UseSourceChannelNumber bool
+	StartingChannelNumber  int
+	EPGSources          []string
+	GroupMap            map[string]string
 }
 
 // GetAllSources returns every source row ordered by sort_order ascending.
@@ -40,7 +47,8 @@ func GetAllSources() ([]Source, error) {
 		       max_stream_to, retry_delay, max_retries, max_failures,
 		       min_data_size, user_agent, req_origin, req_referer,
 		       live_inc_regex, live_exc_regex, series_inc_regex,
-		       series_exc_regex, vod_inc_regex, vod_exc_regex
+		       series_exc_regex, vod_inc_regex, vod_exc_regex,
+		       transcode_enabled, transcode_resolution, use_source_channel_number, starting_channel_number, epg_sources, group_map
 		FROM kp_sources
 		ORDER BY sort_order ASC`)
 	if err != nil {
@@ -59,7 +67,8 @@ func GetSource(id int64) (Source, error) {
 		       max_stream_to, retry_delay, max_retries, max_failures,
 		       min_data_size, user_agent, req_origin, req_referer,
 		       live_inc_regex, live_exc_regex, series_inc_regex,
-		       series_exc_regex, vod_inc_regex, vod_exc_regex
+		       series_exc_regex, vod_inc_regex, vod_exc_regex,
+		       transcode_enabled, transcode_resolution, use_source_channel_number, starting_channel_number, epg_sources, group_map
 		FROM kp_sources WHERE id = ?`, id)
 
 	var s Source
@@ -77,13 +86,14 @@ func InsertSource(s Source) (int64, error) {
 			(name, uri, uname, pword, sort_order, max_cnx, max_stream_to,
 			 retry_delay, max_retries, max_failures, min_data_size, user_agent,
 			 req_origin, req_referer, live_inc_regex, live_exc_regex,
-			 series_inc_regex, series_exc_regex, vod_inc_regex, vod_exc_regex)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			 series_inc_regex, series_exc_regex, vod_inc_regex, vod_exc_regex,
+			 transcode_enabled, transcode_resolution, use_source_channel_number, starting_channel_number, epg_sources, group_map)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.Name, s.URI, s.Username, s.Password, s.SortOrder, s.MaxCnx,
 		s.MaxStreamTo, s.RetryDelay, s.MaxRetries, s.MaxFailures,
 		s.MinDataSize, s.UserAgent, s.ReqOrigin, s.ReqReferer,
 		s.LiveIncRegex, s.LiveExcRegex, s.SeriesIncRegex, s.SeriesExcRegex,
-		s.VODIncRegex, s.VODExcRegex,
+		s.VODIncRegex, s.VODExcRegex, boolToInt(s.TranscodeEnabled), s.TranscodeResolution, boolToInt(s.UseSourceChannelNumber), s.StartingChannelNumber, mustJSONList(s.EPGSources), mustJSONStringMap(s.GroupMap),
 	)
 	if err != nil {
 		logger.Error("{db/sources - InsertSource} %v", err)
@@ -100,13 +110,14 @@ func UpdateSource(s Source) error {
 			max_stream_to=?, retry_delay=?, max_retries=?, max_failures=?,
 			min_data_size=?, user_agent=?, req_origin=?, req_referer=?,
 			live_inc_regex=?, live_exc_regex=?, series_inc_regex=?,
-			series_exc_regex=?, vod_inc_regex=?, vod_exc_regex=?
+			series_exc_regex=?, vod_inc_regex=?, vod_exc_regex=?,
+			transcode_enabled=?, transcode_resolution=?, use_source_channel_number=?, starting_channel_number=?, epg_sources=?, group_map=?
 		WHERE id=?`,
 		s.Name, s.URI, s.Username, s.Password, s.SortOrder, s.MaxCnx,
 		s.MaxStreamTo, s.RetryDelay, s.MaxRetries, s.MaxFailures,
 		s.MinDataSize, s.UserAgent, s.ReqOrigin, s.ReqReferer,
 		s.LiveIncRegex, s.LiveExcRegex, s.SeriesIncRegex, s.SeriesExcRegex,
-		s.VODIncRegex, s.VODExcRegex, s.ID,
+		s.VODIncRegex, s.VODExcRegex, boolToInt(s.TranscodeEnabled), s.TranscodeResolution, boolToInt(s.UseSourceChannelNumber), s.StartingChannelNumber, mustJSONList(s.EPGSources), mustJSONStringMap(s.GroupMap), s.ID,
 	)
 	if err != nil {
 		logger.Error("{db/sources - UpdateSource} id=%d: %v", s.ID, err)
@@ -128,16 +139,25 @@ func scanSources(rows *sql.Rows) ([]Source, error) {
 	var sources []Source
 	for rows.Next() {
 		var s Source
+		var transcodeEnabled int
+		var useSourceChannelNumber int
+		var epgSourcesJSON string
+		var groupMapJSON string
 		if err := rows.Scan(
 			&s.ID, &s.Name, &s.URI, &s.Username, &s.Password,
 			&s.SortOrder, &s.MaxCnx, &s.MaxStreamTo, &s.RetryDelay,
 			&s.MaxRetries, &s.MaxFailures, &s.MinDataSize, &s.UserAgent,
 			&s.ReqOrigin, &s.ReqReferer, &s.LiveIncRegex, &s.LiveExcRegex,
 			&s.SeriesIncRegex, &s.SeriesExcRegex, &s.VODIncRegex, &s.VODExcRegex,
+			&transcodeEnabled, &s.TranscodeResolution, &useSourceChannelNumber, &s.StartingChannelNumber, &epgSourcesJSON, &groupMapJSON,
 		); err != nil {
 			logger.Error("{db/sources - scanSources} scan failed: %v", err)
 			return nil, err
 		}
+		s.TranscodeEnabled = transcodeEnabled == 1
+		s.UseSourceChannelNumber = useSourceChannelNumber == 1
+		s.EPGSources = parseJSONList(epgSourcesJSON)
+		s.GroupMap = parseJSONStringMap(groupMapJSON)
 		sources = append(sources, s)
 	}
 	return sources, rows.Err()
@@ -145,11 +165,68 @@ func scanSources(rows *sql.Rows) ([]Source, error) {
 
 // scanSource scans a single *sql.Row into a Source.
 func scanSource(row *sql.Row, s *Source) error {
-	return row.Scan(
+	var transcodeEnabled int
+	var useSourceChannelNumber int
+	var epgSourcesJSON string
+	var groupMapJSON string
+	err := row.Scan(
 		&s.ID, &s.Name, &s.URI, &s.Username, &s.Password,
 		&s.SortOrder, &s.MaxCnx, &s.MaxStreamTo, &s.RetryDelay,
 		&s.MaxRetries, &s.MaxFailures, &s.MinDataSize, &s.UserAgent,
 		&s.ReqOrigin, &s.ReqReferer, &s.LiveIncRegex, &s.LiveExcRegex,
 		&s.SeriesIncRegex, &s.SeriesExcRegex, &s.VODIncRegex, &s.VODExcRegex,
+		&transcodeEnabled, &s.TranscodeResolution, &useSourceChannelNumber, &s.StartingChannelNumber, &epgSourcesJSON, &groupMapJSON,
 	)
+	if err != nil {
+		return err
+	}
+	s.TranscodeEnabled = transcodeEnabled == 1
+	s.UseSourceChannelNumber = useSourceChannelNumber == 1
+	s.EPGSources = parseJSONList(epgSourcesJSON)
+	s.GroupMap = parseJSONStringMap(groupMapJSON)
+	return nil
+}
+
+func parseJSONList(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+func mustJSONList(v []string) string {
+	if len(v) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func parseJSONStringMap(raw string) map[string]string {
+	if raw == "" {
+		return map[string]string{}
+	}
+	out := map[string]string{}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return map[string]string{}
+	}
+	return out
+}
+
+func mustJSONStringMap(v map[string]string) string {
+	if len(v) == 0 {
+		return "{}"
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
 }

@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>KPTV Proxy</title>
-    <link rel="stylesheet" href="/static/admin.css">
+    <link rel="stylesheet" href="/static/admin.css?v=20260615a">
     <link rel="stylesheet" href="/settings/custom.css">
     <link rel="icon" type="image/png" href="https://cdn.kcp.im/tv/kptv-icon.png" />
 </head>
@@ -254,6 +254,13 @@
                                         type="number" name="bufferSizePerStream" min="1" max="256">
                                 </div>
                                 <div>
+                                    <label class="block text-sm font-medium mb-1">Jellyfin Reconnect Grace</label>
+                                    <input
+                                        class="w-full bg-kptv-gray-light border border-kptv-border rounded px-3 py-2 text-gray-100 focus:outline-none focus:border-kptv-blue"
+                                        type="text" name="jellyfinReconnectGrace" placeholder="20s">
+                                    <div class="text-xs text-gray-400 mt-1">Duration to keep stream warm after last Jellyfin disconnect</div>
+                                </div>
+                                <div>
                                     <label class="block text-sm font-medium mb-1">Cache Duration</label>
                                     <input
                                         class="w-full bg-kptv-gray-light border border-kptv-border rounded px-3 py-2 text-gray-100 focus:outline-none focus:border-kptv-blue"
@@ -456,6 +463,14 @@
                         <span>Add EPG</span>
                     </button>
                     <button
+                        class="px-4 py-2 bg-indigo-700 hover:bg-indigo-600 rounded transition-colors flex items-center space-x-2"
+                        id="add-hdhr-epg-btn">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L15 12l-5.25-5M4 19h16"></path>
+                        </svg>
+                        <span>Add HDHomeRun EPG</span>
+                    </button>
+                    <button
                         class="px-4 py-2 bg-green-700 hover:bg-green-600 rounded transition-colors flex items-center space-x-2"
                         id="add-sd-account-btn">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -620,6 +635,9 @@
                             <button type="button"
                                 class="source-tab-btn px-4 py-3 border-b-2 border-transparent hover:text-gray-300 hover:border-gray-300"
                                 data-tab="2">HTTP Headers</button>
+                            <button type="button"
+                                class="source-tab-btn px-4 py-3 border-b-2 border-transparent hover:text-gray-300 hover:border-gray-300"
+                                data-tab="3">Map Groups</button>
                         </nav>
                     </div>
                     <div class="source-tab-content">
@@ -691,6 +709,43 @@
                                         class="w-full bg-kptv-gray-light border border-kptv-border rounded px-3 py-2 text-gray-100 focus:outline-none focus:border-kptv-blue"
                                         type="number" id="source-min-data-size" min="1" value="2">
                                 </div>
+                                <div>
+                                    <label class="flex items-center mt-6">
+                                        <input class="mr-2" type="checkbox" id="source-transcode-enabled">
+                                        <span>Enable Per-Source Transcoding</span>
+                                    </label>
+                                </div>
+                                <div>
+                                    <label class="block text-sm font-medium mb-1">Transcode Resolution</label>
+                                    <select
+                                        class="w-full bg-kptv-gray-light border border-kptv-border rounded px-3 py-2 text-gray-100 focus:outline-none focus:border-kptv-blue"
+                                        id="source-transcode-resolution">
+                                        <option value="">Auto / Keep Source</option>
+                                        <option value="1080p">1080p</option>
+                                        <option value="720p">720p</option>
+                                    </select>
+                                </div>
+                                <div class="sm:col-span-2">
+                                    <label class="block text-sm font-medium mb-1">EPG Sources</label>
+                                    <input
+                                        class="w-full bg-kptv-gray-light border border-kptv-border rounded px-3 py-2 text-gray-100 focus:outline-none focus:border-kptv-blue"
+                                        type="text" id="source-epg-sources" placeholder="All (default). Optional: HDHomeRun 192.168.20.87, Sapphire">
+                                    <div class="text-xs text-gray-400 mt-1">Comma-separated EPG source names allowed for this source. Empty means all.</div>
+                                </div>
+                                <div>
+                                    <label class="flex items-center mt-2">
+                                        <input class="mr-2" type="checkbox" id="source-use-source-channel-number">
+                                        <span>Use Source Channel Number</span>
+                                    </label>
+                                    <div class="text-xs text-gray-400 mt-1">Prefer `channel-number`, then `tvg-chno`, then `channel-id` from source.</div>
+                                </div>
+                                <div>
+                                    <label class="block text-sm font-medium mb-1">Starting Channel Number</label>
+                                    <input
+                                        class="w-full bg-kptv-gray-light border border-kptv-border rounded px-3 py-2 text-gray-100 focus:outline-none focus:border-kptv-blue"
+                                        type="number" id="source-starting-channel-number" min="0" value="0">
+                                    <div class="text-xs text-gray-400 mt-1">If source number is missing, auto-assign from this value (0 disables).</div>
+                                </div>
                             </div>
                         </div>
                         <div>
@@ -753,6 +808,31 @@
                                         class="w-full bg-kptv-gray-light border border-kptv-border rounded px-3 py-2 text-gray-100 focus:outline-none focus:border-kptv-blue"
                                         type="text" id="source-referrer" placeholder="https://example.com/player">
                                 </div>
+                            </div>
+                        </div>
+                        <div>
+                            <div class="mb-3 text-sm text-gray-300">
+                                Remap source group names before M3U/guide output (example: <code>Favorites -> OTA Favorites</code>).
+                            </div>
+                            <div class="mb-3 flex items-center gap-2">
+                                <button type="button"
+                                    class="px-3 py-1 bg-kptv-blue hover:bg-kptv-blue-light rounded text-sm transition-colors"
+                                    id="source-group-map-detect-btn">Detect Groups</button>
+                                <span class="text-xs text-gray-400">Pulls currently imported groups for this source.</span>
+                            </div>
+                            <div class="mb-3 overflow-x-auto">
+                                <table class="w-full text-sm">
+                                    <thead>
+                                        <tr class="text-left text-gray-400 border-b border-kptv-border">
+                                            <th class="py-2 pr-2">Source Group</th>
+                                            <th class="py-2 pr-2">Remap To</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="source-group-map-table"></tbody>
+                                </table>
+                            </div>
+                            <div class="text-xs text-gray-400">
+                                Leaving “Remap To” blank keeps the original group.
                             </div>
                         </div>
                     </div>
@@ -991,6 +1071,13 @@
                         </div>
                     </div>
                     <div class="mb-4">
+                        <label class="block text-sm font-medium mb-1">Base URL Override (optional)</label>
+                        <input
+                            class="w-full bg-kptv-gray-light border border-kptv-border rounded px-3 py-2 text-gray-100 focus:outline-none focus:border-kptv-blue"
+                            type="text" id="xc-account-base-url-override" placeholder="e.g. https://tv.brbjr.com">
+                        <div class="text-xs text-gray-400 mt-1">Leave empty to use global base URL.</div>
+                    </div>
+                    <div class="mb-4">
                         <label class="block text-sm font-medium mb-1">Max Connections</label>
                         <input
                             class="w-full bg-kptv-gray-light border border-kptv-border rounded px-3 py-2 text-gray-100 focus:outline-none focus:border-kptv-blue"
@@ -1011,6 +1098,39 @@
                                 <input class="mr-2" type="checkbox" id="xc-account-enable-vod">
                                 <span>Enable VOD</span>
                             </label>
+                        </div>
+                    </div>
+                    <div class="mb-4">
+                        <label class="block text-sm font-medium mb-1">Allowed Sources</label>
+                        <input
+                            class="w-full bg-kptv-gray-light border border-kptv-border rounded px-3 py-2 text-gray-100 focus:outline-none focus:border-kptv-blue"
+                            type="text" id="xc-account-allowed-sources" placeholder="All sources (default). Optional: Source1, Source2">
+                        <div class="text-xs text-gray-400 mt-1">Comma-separated source names. Leave empty to allow all sources.</div>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
+                        <div>
+                            <label class="block text-sm font-medium mb-1">M3U Sort Field</label>
+                            <select
+                                class="w-full bg-kptv-gray-light border border-kptv-border rounded px-3 py-2 text-gray-100 focus:outline-none focus:border-kptv-blue"
+                                id="xc-account-m3u-sort-field">
+                                <option value="">Default</option>
+                                <option value="channel-number">channel-number</option>
+                                <option value="tvg-chno">tvg-chno</option>
+                                <option value="channel-id">channel-id</option>
+                                <option value="group-title">group-title</option>
+                                <option value="tvg-name">tvg-name</option>
+                                <option value="name">name</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium mb-1">M3U Sort Direction</label>
+                            <select
+                                class="w-full bg-kptv-gray-light border border-kptv-border rounded px-3 py-2 text-gray-100 focus:outline-none focus:border-kptv-blue"
+                                id="xc-account-m3u-sort-direction">
+                                <option value="">Default</option>
+                                <option value="asc">asc</option>
+                                <option value="desc">desc</option>
+                            </select>
                         </div>
                     </div>
                 </form>
@@ -1152,7 +1272,7 @@
 
     <div id="notification-container" class="fixed top-4 right-4 z-[9999] space-y-2"></div>
 
-    <script src="/static/admin.js"></script>
+    <script src="/static/admin.js?v=20260615b"></script>
 </body>
 
 </html>

@@ -74,6 +74,33 @@ function renderSources(sources) {
                     <div class="text-sm text-truncate">${escapeHtml(source.reqReferrer)}</div>
                 </div>
             ` : ''}
+            ${source.transcodeEnabled ? `
+                <div class="mb-2">
+                    <div class="text-sm text-gray-400">Transcoding</div>
+                    <div class="text-sm">Enabled${source.transcodeResolution ? ` (${escapeHtml(source.transcodeResolution)})` : ''}</div>
+                </div>
+            ` : ''}
+            ${source.epgSources && source.epgSources.length > 0 ? `
+                <div class="mb-2">
+                    <div class="text-sm text-gray-400">EPG Sources</div>
+                    <div class="text-sm text-truncate">${escapeHtml(source.epgSources.join(', '))}</div>
+                </div>
+            ` : ''}
+            ${source.useSourceChannelNumber || source.startingChannelNumber ? `
+                <div class="mb-2">
+                    <div class="text-sm text-gray-400">Channel Numbering</div>
+                    <div class="text-sm">
+                        ${source.useSourceChannelNumber ? 'Use source numbers' : 'Source numbers disabled'}
+                        ${source.startingChannelNumber ? `, start ${source.startingChannelNumber}` : ''}
+                    </div>
+                </div>
+            ` : ''}
+            ${source.groupMap && Object.keys(source.groupMap).length > 0 ? `
+                <div class="mb-2">
+                    <div class="text-sm text-gray-400">Group Mapping</div>
+                    <div class="text-sm text-truncate">${escapeHtml(Object.entries(source.groupMap).map(([from, to]) => `${from} -> ${to}`).join(', '))}</div>
+                </div>
+            ` : ''}
             <div class="mt-4 pt-4 border-t border-kptv-border flex gap-2">
                 <button class="px-3 py-1 bg-kptv-blue hover:bg-kptv-blue-light rounded text-sm transition-colors flex items-center space-x-1"
                     onclick="editSource(${index})">
@@ -100,6 +127,19 @@ function renderSources(sources) {
  */
 function showSourceModal(sourceIndex = null) {
     const title = document.getElementById('source-modal-title');
+    const sourceTabBtns = document.querySelectorAll('.source-tab-btn');
+    const sourceTabContents = document.querySelectorAll('.source-tab-content > div');
+    sourceTabBtns.forEach((b, idx) => {
+        b.classList.remove('active', 'border-kptv-blue', 'text-kptv-blue');
+        b.classList.add('border-transparent');
+        if (idx === 0) {
+            b.classList.add('active', 'border-kptv-blue', 'text-kptv-blue');
+            b.classList.remove('border-transparent');
+        }
+    });
+    sourceTabContents.forEach((content, idx) => {
+        content.classList.toggle('active', idx === 0);
+    });
 
     if (sourceIndex !== null) {
         title.textContent = 'Edit Source';
@@ -144,6 +184,12 @@ function populateSourceForm(source, index) {
     document.getElementById('source-series-exclude-regex').value = source.seriesExcludeRegex || '';
     document.getElementById('source-vod-include-regex').value = source.vodIncludeRegex || '';
     document.getElementById('source-vod-exclude-regex').value = source.vodExcludeRegex || '';
+    document.getElementById('source-transcode-enabled').checked = !!source.transcodeEnabled;
+    document.getElementById('source-transcode-resolution').value = source.transcodeResolution || '';
+    document.getElementById('source-epg-sources').value = (source.epgSources || []).join(', ');
+    document.getElementById('source-use-source-channel-number').checked = !!source.useSourceChannelNumber;
+    document.getElementById('source-starting-channel-number').value = source.startingChannelNumber || 0;
+    renderSourceGroupMapTable(source.groupMap || {}, []);
 }
 
 /**
@@ -167,6 +213,12 @@ function clearSourceForm() {
     document.getElementById('source-series-exclude-regex').value = '';
     document.getElementById('source-vod-include-regex').value = '';
     document.getElementById('source-vod-exclude-regex').value = '';
+    document.getElementById('source-transcode-enabled').checked = false;
+    document.getElementById('source-transcode-resolution').value = '';
+    document.getElementById('source-epg-sources').value = '';
+    document.getElementById('source-use-source-channel-number').checked = false;
+    document.getElementById('source-starting-channel-number').value = 0;
+    renderSourceGroupMapTable({}, []);
 }
 
 /**
@@ -197,7 +249,16 @@ async function saveSource() {
             seriesIncludeRegex: document.getElementById('source-series-include-regex').value || '',
             seriesExcludeRegex: document.getElementById('source-series-exclude-regex').value || '',
             vodIncludeRegex: document.getElementById('source-vod-include-regex').value || '',
-            vodExcludeRegex: document.getElementById('source-vod-exclude-regex').value || ''
+            vodExcludeRegex: document.getElementById('source-vod-exclude-regex').value || '',
+            transcodeEnabled: document.getElementById('source-transcode-enabled').checked,
+            transcodeResolution: document.getElementById('source-transcode-resolution').value || '',
+            useSourceChannelNumber: document.getElementById('source-use-source-channel-number').checked,
+            startingChannelNumber: parseInt(document.getElementById('source-starting-channel-number').value) || 0,
+            epgSources: (document.getElementById('source-epg-sources').value || '')
+                .split(',')
+                .map(v => v.trim())
+                .filter(v => v.length > 0),
+            groupMap: readSourceGroupMap()
         };
 
         if (!source.name || !source.url) {
@@ -223,6 +284,61 @@ async function saveSource() {
         setTimeout(() => restartService(), 500);
     } catch (error) {
         showNotification('Failed to save source: ' + error.message, 'danger');
+    }
+}
+
+function readSourceGroupMap() {
+    const rows = document.querySelectorAll('#source-group-map-table tr[data-source-group]');
+    const out = {};
+    rows.forEach(row => {
+        const encoded = row.getAttribute('data-source-group') || '';
+        const from = decodeURIComponent(encoded);
+        const input = row.querySelector('input[data-role="map-to"]');
+        const to = input ? input.value.trim() : '';
+        if (from.trim() && to) {
+            out[from.trim()] = to;
+        }
+    });
+    return out;
+}
+
+function renderSourceGroupMapTable(groupMap, detectedGroups) {
+    const table = document.getElementById('source-group-map-table');
+    if (!table) return;
+    const existing = groupMap || {};
+    const groups = new Set([...(detectedGroups || []), ...Object.keys(existing)]);
+    const ordered = Array.from(groups).sort((a, b) => a.localeCompare(b));
+    if (ordered.length === 0) {
+        table.innerHTML = '<tr><td colspan="2" class="py-2 text-xs text-gray-400">No groups detected yet. Click Detect Groups.</td></tr>';
+        return;
+    }
+    table.innerHTML = ordered.map(name => `
+        <tr data-source-group="${encodeURIComponent(name)}" class="border-b border-kptv-border/50">
+            <td class="py-2 pr-2">${escapeHtml(name)}</td>
+            <td class="py-2 pr-2">
+                <input
+                    class="w-full bg-kptv-gray-light border border-kptv-border rounded px-2 py-1 text-gray-100 focus:outline-none focus:border-kptv-blue"
+                    type="text"
+                    data-role="map-to"
+                    value="${escapeHtml(existing[name] || '')}"
+                    placeholder="Leave blank to keep ${escapeHtml(name)}">
+            </td>
+        </tr>
+    `).join('');
+}
+
+async function detectSourceGroups() {
+    const sourceName = (document.getElementById('source-name').value || '').trim();
+    if (!sourceName) {
+        showNotification('Set source name first', 'warning');
+        return;
+    }
+    try {
+        const data = await apiCall(`/api/sources/groups?source=${encodeURIComponent(sourceName)}`);
+        renderSourceGroupMapTable(readSourceGroupMap(), (data && data.groups) || []);
+        showNotification(`Loaded ${(data.groups || []).length} groups for ${sourceName}`, 'success');
+    } catch (error) {
+        showNotification('Failed to detect groups: ' + error.message, 'danger');
     }
 }
 

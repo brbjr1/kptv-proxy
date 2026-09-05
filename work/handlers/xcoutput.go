@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"html"
+	"io"
 	"kptv-proxy/work/config"
 	"kptv-proxy/work/logger"
 	"kptv-proxy/work/proxy"
 	"kptv-proxy/work/types"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +19,17 @@ import (
 
 	"github.com/gorilla/mux"
 )
+
+// EPGMappingReport summarizes playlist/XMLTV ID alignment for an XC account.
+type EPGMappingReport struct {
+	Account             string   `json:"account"`
+	LiveStreams         int      `json:"liveStreams"`
+	PlaylistEPGIDs      int      `json:"playlistEpgIds"`
+	XMLTVChannels       int      `json:"xmltvChannels"`
+	XMLTVProgrammes     int      `json:"xmltvProgrammes"`
+	MatchedIDs          int      `json:"matchedIds"`
+	MissingPlaylistIDs  []string `json:"missingPlaylistIds"`
+}
 
 // xcUserInfo represents the user_info block in XC API responses.
 type xcUserInfo struct {
@@ -52,6 +66,7 @@ type xcStream struct {
 	StreamID           int    `json:"stream_id"`
 	StreamIcon         string `json:"stream_icon"`
 	EPGChannelID       string `json:"epg_channel_id"`
+	TVGID              string `json:"tvg_id,omitempty"`
 	Added              string `json:"added"`
 	CategoryID         string `json:"category_id"`
 	CustomSid          string `json:"custom_sid"`
@@ -136,17 +151,78 @@ func findChannelByStreamID(sp *proxy.StreamProxy, id int) string {
 	return found
 }
 
+func isSourceAllowed(account *config.XCOutputAccount, sourceName string) bool {
+	// Default behavior: no configured allowlist means allow all sources.
+	if account == nil || len(account.AllowedSources) == 0 {
+		return true
+	}
+	for _, allowed := range account.AllowedSources {
+		if strings.EqualFold(strings.TrimSpace(allowed), strings.TrimSpace(sourceName)) {
+			return true
+		}
+	}
+	return false
+}
+
+func accountCanAccessChannel(account *config.XCOutputAccount, ch *types.Channel) bool {
+	if account == nil || ch == nil {
+		return false
+	}
+	ch.Mu.RLock()
+	defer ch.Mu.RUnlock()
+	for _, s := range ch.Streams {
+		if s != nil && s.Source != nil && isSourceAllowed(account, s.Source.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolvePreferredChannelGroup(ch *types.Channel) string {
+	if ch == nil {
+		return ""
+	}
+	ch.Mu.RLock()
+	defer ch.Mu.RUnlock()
+	// Prefer group labels coming from sources that have explicit group mapping configured.
+	for _, s := range ch.Streams {
+		if s == nil || s.Attributes == nil || s.Source == nil || len(s.Source.GroupMap) == 0 {
+			continue
+		}
+		group := strings.TrimSpace(s.Attributes["group-title"])
+		if group == "" {
+			group = strings.TrimSpace(s.Attributes["tvg-group"])
+		}
+		if group != "" {
+			return group
+		}
+	}
+	for _, s := range ch.Streams {
+		if s == nil || s.Attributes == nil {
+			continue
+		}
+		group := strings.TrimSpace(s.Attributes["group-title"])
+		if group == "" {
+			group = strings.TrimSpace(s.Attributes["tvg-group"])
+		}
+		if group != "" {
+			return group
+		}
+	}
+	return ""
+}
+
 // getChannelContentType returns the content type for a channel.
 // Caller must hold the channel read lock.
 func getChannelContentType(ch *types.Channel) string {
 	if len(ch.Streams) == 0 {
 		return "live"
 	}
-	group := strings.ToLower(ch.Streams[0].Attributes["group-title"])
-	if group == "series" || strings.Contains(group, "series") {
+	streamURL := strings.ToLower(ch.Streams[0].URL)
+	if strings.Contains(streamURL, "/series/") {
 		return "series"
 	}
-	if group == "vod" || strings.Contains(group, "vod") || strings.Contains(group, "movie") {
+	if strings.Contains(streamURL, "/vod/") || strings.Contains(streamURL, "/movie/") || strings.Contains(streamURL, "/movies/") {
 		return "vod"
 	}
 	return "live"
@@ -183,6 +259,16 @@ func buildXCServerInfo(baseURL string) xcServerInfo {
 	}
 }
 
+func effectiveAccountBaseURL(account *config.XCOutputAccount, fallback string) string {
+	if account != nil {
+		override := strings.TrimSpace(account.BaseURLOverride)
+		if override != "" {
+			return strings.TrimRight(override, "/")
+		}
+	}
+	return strings.TrimRight(strings.TrimSpace(fallback), "/")
+}
+
 // buildXCUserInfo constructs the user_info block for an XC output account.
 func buildXCUserInfo(account *config.XCOutputAccount) xcUserInfo {
 	return xcUserInfo{
@@ -202,11 +288,14 @@ func buildXCUserInfo(account *config.XCOutputAccount) xcUserInfo {
 
 // buildStreamList iterates sorted channels and builds the XC stream list for a
 // given content type. Channels are always ordered alphabetically by name.
-func buildStreamList(sp *proxy.StreamProxy, contentType, baseURL, username, password string) []xcStream {
+func buildStreamList(sp *proxy.StreamProxy, account *config.XCOutputAccount, contentType, baseURL, username, password string) []xcStream {
 	var streams []xcStream
 	num := 1
 
 	for _, item := range getSortedChannels(sp) {
+		if !accountCanAccessChannel(account, item.channel) {
+			continue
+		}
 		item.channel.Mu.RLock()
 
 		if len(item.channel.Streams) == 0 {
@@ -224,9 +313,18 @@ func buildStreamList(sp *proxy.StreamProxy, contentType, baseURL, username, pass
 		item.channel.Mu.RUnlock()
 
 		streamID := streamIDFromName(item.name)
-		group := attrs["group-title"]
+		group := resolvePreferredChannelGroup(item.channel)
+		if group == "" {
+			group = attrs["group-title"]
+		}
 		logo := attrs["tvg-logo"]
-		tvgID := attrs["tvg-id"]
+		tvgID := strconv.Itoa(streamID)
+		if strings.TrimSpace(tvgID) == "" {
+			tvgID = attrs["channel-id"]
+		}
+		// Use numeric XC stream IDs for EPG mapping fields for maximum client compatibility.
+		// XMLTV output is remapped server-side to the same IDs for this account.
+		mappedEPGID := strconv.Itoa(streamID)
 
 		var directURL string
 		switch contentType {
@@ -244,7 +342,8 @@ func buildStreamList(sp *proxy.StreamProxy, contentType, baseURL, username, pass
 			StreamType:        contentType,
 			StreamID:          streamID,
 			StreamIcon:        logo,
-			EPGChannelID:      tvgID,
+			EPGChannelID:      mappedEPGID,
+			TVGID:             mappedEPGID,
 			Added:             "0",
 			CategoryID:        categoryIDFromName(group),
 			CustomSid:         "",
@@ -265,11 +364,14 @@ func buildStreamList(sp *proxy.StreamProxy, contentType, baseURL, username, pass
 
 // buildCategoryList iterates sorted channels and returns unique categories for a
 // given content type. Category order follows first-seen in alphabetical channel order.
-func buildCategoryList(sp *proxy.StreamProxy, contentType string) []xcCategory {
+func buildCategoryList(sp *proxy.StreamProxy, account *config.XCOutputAccount, contentType string) []xcCategory {
 	seen := make(map[string]bool)
 	var categories []xcCategory
 
 	for _, item := range getSortedChannels(sp) {
+		if !accountCanAccessChannel(account, item.channel) {
+			continue
+		}
 		item.channel.Mu.RLock()
 
 		if len(item.channel.Streams) == 0 {
@@ -278,7 +380,7 @@ func buildCategoryList(sp *proxy.StreamProxy, contentType string) []xcCategory {
 		}
 
 		chType := getChannelContentType(item.channel)
-		group := item.channel.Streams[0].Attributes["group-title"]
+		group := resolvePreferredChannelGroup(item.channel)
 		item.channel.Mu.RUnlock()
 
 		if chType != contentType || group == "" || seen[group] {
@@ -325,7 +427,8 @@ func HandleXCPlayerAPI(sp *proxy.StreamProxy) http.HandlerFunc {
 			defer account.ActiveConns.Add(-1)
 		}
 
-		serverInfo := buildXCServerInfo(sp.Config.BaseURL)
+		baseURL := effectiveAccountBaseURL(account, sp.Config.BaseURL)
+		serverInfo := buildXCServerInfo(baseURL)
 		userInfo := buildXCUserInfo(account)
 
 		switch action {
@@ -334,42 +437,42 @@ func HandleXCPlayerAPI(sp *proxy.StreamProxy) http.HandlerFunc {
 				json.NewEncoder(w).Encode([]xcCategory{})
 				return
 			}
-			json.NewEncoder(w).Encode(buildCategoryList(sp, "live"))
+			json.NewEncoder(w).Encode(buildCategoryList(sp, account, "live"))
 
 		case "get_live_streams":
 			if !account.EnableLive {
 				json.NewEncoder(w).Encode([]xcStream{})
 				return
 			}
-			json.NewEncoder(w).Encode(buildStreamList(sp, "live", sp.Config.BaseURL, username, password))
+			json.NewEncoder(w).Encode(buildStreamList(sp, account, "live", baseURL, username, password))
 
 		case "get_vod_categories":
 			if !account.EnableVOD {
 				json.NewEncoder(w).Encode([]xcCategory{})
 				return
 			}
-			json.NewEncoder(w).Encode(buildCategoryList(sp, "vod"))
+			json.NewEncoder(w).Encode(buildCategoryList(sp, account, "vod"))
 
 		case "get_vod_streams":
 			if !account.EnableVOD {
 				json.NewEncoder(w).Encode([]xcStream{})
 				return
 			}
-			json.NewEncoder(w).Encode(buildStreamList(sp, "vod", sp.Config.BaseURL, username, password))
+			json.NewEncoder(w).Encode(buildStreamList(sp, account, "vod", baseURL, username, password))
 
 		case "get_series_categories":
 			if !account.EnableSeries {
 				json.NewEncoder(w).Encode([]xcCategory{})
 				return
 			}
-			json.NewEncoder(w).Encode(buildCategoryList(sp, "series"))
+			json.NewEncoder(w).Encode(buildCategoryList(sp, account, "series"))
 
 		case "get_series":
 			if !account.EnableSeries {
 				json.NewEncoder(w).Encode([]xcStream{})
 				return
 			}
-			json.NewEncoder(w).Encode(buildStreamList(sp, "series", sp.Config.BaseURL, username, password))
+			json.NewEncoder(w).Encode(buildStreamList(sp, account, "series", baseURL, username, password))
 
 		default:
 			json.NewEncoder(w).Encode(map[string]interface{}{
@@ -419,6 +522,13 @@ func HandleXCStream(sp *proxy.StreamProxy) http.HandlerFunc {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
+		if account.ActiveConns.Load() >= int32(account.MaxConnections) {
+			logger.Warn("{handlers/xcoutput - HandleXCStream} Account %s at connection limit (%d)", account.Name, account.MaxConnections)
+			http.Error(w, "Connection limit reached", http.StatusTooManyRequests)
+			return
+		}
+		account.ActiveConns.Add(1)
+		defer account.ActiveConns.Add(-1)
 
 		id := rawID
 		if dotIdx := strings.LastIndex(rawID, "."); dotIdx != -1 {
@@ -442,6 +552,10 @@ func HandleXCStream(sp *proxy.StreamProxy) http.HandlerFunc {
 			http.Error(w, "Stream not found", http.StatusNotFound)
 			return
 		}
+		if !accountCanAccessChannel(account, channel) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
 
 		logger.Debug("{handlers/xcoutput - HandleXCStream} XC stream: account=%s, id=%d, channel=%s",
 			account.Name, streamID, channelName)
@@ -453,8 +567,12 @@ func HandleXCStream(sp *proxy.StreamProxy) http.HandlerFunc {
 // writeXCM3UPlaylist writes a sorted M3U playlist filtered by account content settings.
 func writeXCM3UPlaylist(w http.ResponseWriter, sp *proxy.StreamProxy, account *config.XCOutputAccount) {
 	fmt.Fprintf(w, "#EXTM3U\n")
+	baseURL := effectiveAccountBaseURL(account, sp.Config.BaseURL)
 
 	for _, item := range getSortedChannels(sp) {
+		if !accountCanAccessChannel(account, item.channel) {
+			continue
+		}
 		item.channel.Mu.RLock()
 
 		if len(item.channel.Streams) == 0 {
@@ -478,13 +596,16 @@ func writeXCM3UPlaylist(w http.ResponseWriter, sp *proxy.StreamProxy, account *c
 
 		streamID := streamIDFromName(item.name)
 		logo := attrs["tvg-logo"]
-		group := attrs["group-title"]
-		tvgID := attrs["tvg-id"]
+		group := resolvePreferredChannelGroup(item.channel)
+		if group == "" {
+			group = attrs["group-title"]
+		}
+		tvgID := strconv.Itoa(streamID)
 
 		fmt.Fprintf(w, "#EXTINF:-1 tvg-id=\"%s\" tvg-name=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n",
 			tvgID, item.name, logo, group, item.name)
 		fmt.Fprintf(w, "%s/live/%s/%s/%d.ts\n",
-			sp.Config.BaseURL, account.Username, account.Password, streamID)
+			baseURL, account.Username, account.Password, streamID)
 	}
 }
 
@@ -501,6 +622,265 @@ func HandleXCXMLTV(sp *proxy.StreamProxy) http.HandlerFunc {
 		}
 
 		logger.Debug("{handlers/xcoutput - HandleXCXMLTV} EPG request for account: %s", account.Name)
-		serveEPG(sp)(w, r)
+		serveXCFilteredEPG(sp, account, w, r)
 	}
+}
+
+func accountEPGIDMap(sp *proxy.StreamProxy, account *config.XCOutputAccount) map[string]string {
+	idMap := make(map[string]string)
+	for _, item := range getSortedChannels(sp) {
+		if !accountCanAccessChannel(account, item.channel) {
+			continue
+		}
+		item.channel.Mu.RLock()
+		if len(item.channel.Streams) == 0 {
+			item.channel.Mu.RUnlock()
+			continue
+		}
+		attrs := item.channel.Streams[0].Attributes
+		item.channel.Mu.RUnlock()
+
+		id := strings.TrimSpace(attrs["tvg-id"])
+		if id == "" {
+			id = strings.TrimSpace(attrs["channel-id"])
+		}
+		if id != "" {
+			mapped := strconv.Itoa(streamIDFromName(item.name))
+			idMap[id] = mapped
+		}
+	}
+	return idMap
+}
+
+func accountEPGTokenMap(sp *proxy.StreamProxy, account *config.XCOutputAccount) map[string]string {
+	tokenMap := make(map[string]string)
+	for _, item := range getSortedChannels(sp) {
+		if !accountCanAccessChannel(account, item.channel) {
+			continue
+		}
+		mapped := strconv.Itoa(streamIDFromName(item.name))
+		registerToken(tokenMap, item.name, mapped)
+
+		item.channel.Mu.RLock()
+		if len(item.channel.Streams) > 0 && item.channel.Streams[0] != nil {
+			s := item.channel.Streams[0]
+			registerToken(tokenMap, s.Name, mapped)
+			if s.Attributes != nil {
+				registerToken(tokenMap, s.Attributes["channel-id"], mapped)
+				registerToken(tokenMap, s.Attributes["channel-number"], mapped)
+				registerToken(tokenMap, s.Attributes["tvg-chno"], mapped)
+				registerToken(tokenMap, s.Attributes["tvg-name"], mapped)
+			}
+		}
+		item.channel.Mu.RUnlock()
+	}
+	return tokenMap
+}
+
+func accountEPGGroupMap(sp *proxy.StreamProxy, account *config.XCOutputAccount) map[string]string {
+	groupMap := make(map[string]string)
+	for _, item := range getSortedChannels(sp) {
+		if !accountCanAccessChannel(account, item.channel) {
+			continue
+		}
+		mapped := strconv.Itoa(streamIDFromName(item.name))
+		if group := strings.TrimSpace(resolvePreferredChannelGroup(item.channel)); group != "" {
+			groupMap[mapped] = group
+		}
+	}
+	return groupMap
+}
+
+func registerToken(tokenMap map[string]string, raw, mapped string) {
+	t := normalizeEPGToken(raw)
+	if t == "" {
+		return
+	}
+	if existing, ok := tokenMap[t]; ok && existing != mapped {
+		return
+	}
+	tokenMap[t] = mapped
+}
+
+func serveXCFilteredEPG(sp *proxy.StreamProxy, account *config.XCOutputAccount, w http.ResponseWriter, r *http.Request) {
+	idMap := accountEPGIDMap(sp, account)
+	if len(idMap) == 0 {
+		logger.Warn("{handlers/xcoutput - serveXCFilteredEPG} Account %s has no resolvable EPG IDs, falling back to full EPG", account.Name)
+		serveEPG(sp)(w, r)
+		return
+	}
+
+	f, _, ok := sp.Cache.GetEPGFile("merged")
+	if !ok {
+		logger.Debug("{handlers/xcoutput - serveXCFilteredEPG} No merged EPG cache available, falling back to full EPG for account %s", account.Name)
+		serveEPG(sp)(w, r)
+		return
+	}
+	defer f.Close()
+
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		logger.Warn("{handlers/xcoutput - serveXCFilteredEPG} Failed reading merged EPG cache for account %s: %v", account.Name, err)
+		serveEPG(sp)(w, r)
+		return
+	}
+
+	filtered := filterXMLTVByIDMap(string(raw), idMap, accountEPGTokenMap(sp, account), accountEPGGroupMap(sp, account))
+	payload := []byte(filtered)
+	remainingTTL := sp.Cache.EPGRemainingTTL("merged")
+	if remainingTTL <= 0 {
+		remainingTTL = 3600
+	}
+	w.Header().Set("Content-Type", "application/xml")
+	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", remainingTTL))
+	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	_, _ = w.Write(payload)
+	logger.Debug("{handlers/xcoutput - serveXCFilteredEPG} Served filtered EPG for account %s (%d mapped IDs)", account.Name, len(idMap))
+}
+
+var (
+	xmltvChannelRe = regexp.MustCompile(`(?s)<channel\b[^>]*\bid="([^"]+)"[^>]*>.*?</channel>`)
+	xmltvProgRe    = regexp.MustCompile(`(?s)<programme\b[^>]*\bchannel="([^"]+)"[^>]*>.*?</programme>`)
+)
+
+func filterXMLTVByIDMap(xml string, idMap map[string]string, tokenMap map[string]string, groupMap map[string]string) string {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
+	b.WriteString(`<tv generator-info-name="KPTV-Proxy">` + "\n")
+	resolved := make(map[string]string)
+
+	for _, m := range xmltvChannelRe.FindAllStringSubmatch(xml, -1) {
+		if len(m) < 2 {
+			continue
+		}
+		mapped, ok := idMap[m[1]]
+		if !ok {
+			for _, token := range extractChannelTokens(m[0]) {
+				if candidate, found := tokenMap[token]; found {
+					mapped = candidate
+					ok = true
+					break
+				}
+			}
+		}
+		if ok {
+			resolved[m[1]] = mapped
+			channelXML := strings.Replace(m[0], `id="`+m[1]+`"`, `id="`+mapped+`"`, 1)
+			if grp := strings.TrimSpace(groupMap[mapped]); grp != "" {
+				channelXML = injectChannelAttribute(channelXML, "kptv-group", grp)
+			}
+			b.WriteString(channelXML)
+			b.WriteString("\n")
+		}
+	}
+	for _, m := range xmltvProgRe.FindAllStringSubmatch(xml, -1) {
+		if len(m) < 2 {
+			continue
+		}
+		if mapped, ok := resolved[m[1]]; ok {
+			b.WriteString(strings.Replace(m[0], `channel="`+m[1]+`"`, `channel="`+mapped+`"`, 1))
+			b.WriteString("\n")
+			continue
+		}
+		if mapped, ok := idMap[m[1]]; ok {
+			b.WriteString(strings.Replace(m[0], `channel="`+m[1]+`"`, `channel="`+mapped+`"`, 1))
+			b.WriteString("\n")
+		}
+	}
+	b.WriteString(`</tv>`)
+	return b.String()
+}
+
+func injectChannelAttribute(channelXML, attrName, attrValue string) string {
+	if strings.Contains(channelXML, attrName+`="`) {
+		return channelXML
+	}
+	if attrValue == "" {
+		return channelXML
+	}
+	escaped := strings.ReplaceAll(strings.ReplaceAll(attrValue, "&", "&amp;"), `"`, "&quot;")
+	if idx := strings.Index(channelXML, "<channel "); idx != -1 {
+		if end := strings.Index(channelXML[idx:], ">"); end != -1 {
+			pos := idx + end
+			return channelXML[:pos] + fmt.Sprintf(` %s="%s"`, attrName, escaped) + channelXML[pos:]
+		}
+	}
+	return channelXML
+}
+
+func normalizeEPGToken(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func extractChannelTokens(channelXML string) []string {
+	tokens := make([]string, 0, 8)
+	lcnRe := regexp.MustCompile(`(?s)<lcn>([^<]+)</lcn>`)
+	displayRe := regexp.MustCompile(`(?s)<display-name[^>]*>([^<]+)</display-name>`)
+	for _, m := range lcnRe.FindAllStringSubmatch(channelXML, -1) {
+		if len(m) > 1 {
+			t := normalizeEPGToken(m[1])
+			if t != "" {
+				tokens = append(tokens, t)
+			}
+		}
+	}
+	for _, m := range displayRe.FindAllStringSubmatch(channelXML, -1) {
+		if len(m) > 1 {
+			t := normalizeEPGToken(html.UnescapeString(m[1]))
+			if t != "" {
+				tokens = append(tokens, t)
+			}
+		}
+	}
+	return tokens
+}
+
+// BuildEPGMappingReport computes a per-account EPG ID alignment report.
+func BuildEPGMappingReport(sp *proxy.StreamProxy, account *config.XCOutputAccount) EPGMappingReport {
+	report := EPGMappingReport{
+		MissingPlaylistIDs: make([]string, 0),
+	}
+	if account == nil {
+		return report
+	}
+	report.Account = account.Name
+
+	live := buildStreamList(sp, account, "live", "", account.Username, account.Password)
+	report.LiveStreams = len(live)
+	playlistIDs := make([]string, 0, len(live))
+	for _, s := range live {
+		id := strings.TrimSpace(s.EPGChannelID)
+		if id != "" {
+			playlistIDs = append(playlistIDs, id)
+		}
+	}
+	report.PlaylistEPGIDs = len(playlistIDs)
+
+	f, _, ok := sp.Cache.GetEPGFile("merged")
+	if !ok {
+		return report
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return report
+	}
+	filtered := filterXMLTVByIDMap(string(raw), accountEPGIDMap(sp, account), accountEPGTokenMap(sp, account), accountEPGGroupMap(sp, account))
+	xmlIDs := make(map[string]struct{})
+	for _, m := range xmltvChannelRe.FindAllStringSubmatch(filtered, -1) {
+		if len(m) >= 2 {
+			xmlIDs[m[1]] = struct{}{}
+		}
+	}
+	report.XMLTVChannels = len(xmlIDs)
+	report.XMLTVProgrammes = len(xmltvProgRe.FindAllStringSubmatch(filtered, -1))
+
+	for _, id := range playlistIDs {
+		if _, ok := xmlIDs[id]; ok {
+			report.MatchedIDs++
+		} else if len(report.MissingPlaylistIDs) < 20 {
+			report.MissingPlaylistIDs = append(report.MissingPlaylistIDs, id)
+		}
+	}
+	return report
 }

@@ -27,6 +27,7 @@ func SetupAdminRoutes(router *mux.Router, sp *proxy.StreamProxy) {
 
 	// Channel endpoints
 	router.HandleFunc("/api/channels", users.RequireAuthWithPerm(users.PermRead, corsMiddleware(middleware.GzipMiddleware(handleGetAllChannels(sp))))).Methods("GET", "OPTIONS")
+	router.HandleFunc("/api/sources/groups", users.RequireAuthWithPerm(users.PermRead, corsMiddleware(middleware.GzipMiddleware(handleGetSourceGroups(sp))))).Methods("GET", "OPTIONS")
 	router.HandleFunc("/api/channels/active", users.RequireAuthWithPerm(users.PermRead, corsMiddleware(middleware.GzipMiddleware(handleGetActiveChannels(sp))))).Methods("GET", "OPTIONS")
 	router.HandleFunc("/api/channels/{channel}/streams", users.RequireAuthWithPerm(users.PermRead, corsMiddleware(middleware.GzipMiddleware(handleGetChannelStreams(sp))))).Methods("GET", "OPTIONS")
 	router.HandleFunc("/api/channels/{channel}/stats", users.RequireAuthWithPerm(users.PermRead, corsMiddleware(middleware.GzipMiddleware(handleGetChannelStats(sp))))).Methods("GET", "OPTIONS")
@@ -54,6 +55,7 @@ func SetupAdminRoutes(router *mux.Router, sp *proxy.StreamProxy) {
 	router.HandleFunc("/api/epgs", users.RequireAuthWithPerm(users.PermEPGs, corsMiddleware(handleCreateEPG(sp)))).Methods("POST", "OPTIONS")
 	router.HandleFunc("/api/epgs/{id}", users.RequireAuthWithPerm(users.PermEPGs, corsMiddleware(handleUpdateEPG(sp)))).Methods("PUT", "OPTIONS")
 	router.HandleFunc("/api/epgs/{id}", users.RequireAuthWithPerm(users.PermEPGs, corsMiddleware(handleDeleteEPG(sp)))).Methods("DELETE", "OPTIONS")
+	router.HandleFunc("/api/epgs/validate-mapping", users.RequireAuthWithPerm(users.PermEPGs, corsMiddleware(middleware.GzipMiddleware(handleValidateEPGMapping(sp))))).Methods("GET", "OPTIONS")
 
 	// Schedules Direct endpoints
 	router.HandleFunc("/api/sd-accounts", users.RequireAuthWithPerm(users.PermSD, corsMiddleware(middleware.GzipMiddleware(handleGetSDAccounts(sp))))).Methods("GET", "OPTIONS")

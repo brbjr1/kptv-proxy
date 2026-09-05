@@ -41,6 +41,12 @@ func handleGetConfig(sp *proxy.StreamProxy) http.HandlerFunc {
 			SeriesExcludeRegex     string `json:"seriesExcludeRegex"`
 			VODIncludeRegex        string `json:"vodIncludeRegex"`
 			VODExcludeRegex        string `json:"vodExcludeRegex"`
+			TranscodeEnabled       bool   `json:"transcodeEnabled"`
+			TranscodeResolution    string `json:"transcodeResolution"`
+			UseSourceChannelNumber bool   `json:"useSourceChannelNumber"`
+			StartingChannelNumber  int    `json:"startingChannelNumber"`
+			EPGSources             []string `json:"epgSources"`
+			GroupMap               map[string]string `json:"groupMap"`
 		}
 		sources := make([]sourceOut, len(cfg.Sources))
 		for i, s := range cfg.Sources {
@@ -57,12 +63,17 @@ func handleGetConfig(sp *proxy.StreamProxy) http.HandlerFunc {
 				LiveIncludeRegex: s.LiveIncludeRegex, LiveExcludeRegex: s.LiveExcludeRegex,
 				SeriesIncludeRegex: s.SeriesIncludeRegex, SeriesExcludeRegex: s.SeriesExcludeRegex,
 				VODIncludeRegex: s.VODIncludeRegex, VODExcludeRegex: s.VODExcludeRegex,
+				TranscodeEnabled: s.TranscodeEnabled, TranscodeResolution: s.TranscodeResolution,
+				UseSourceChannelNumber: s.UseSourceChannelNumber, StartingChannelNumber: s.StartingChannelNumber,
+				EPGSources: s.EPGSources,
+				GroupMap: s.GroupMap,
 			}
 		}
 
 		out := map[string]interface{}{
 			"baseURL":               cfg.BaseURL,
 			"bufferSizePerStream":   cfg.BufferSizePerStream,
+			"jellyfinReconnectGrace": cfg.JellyfinReconnectGrace.String(),
 			"cacheEnabled":          cfg.CacheEnabled,
 			"cacheDuration":         cfg.CacheDuration.String(),
 			"importRefreshInterval": cfg.ImportRefreshInterval.String(),

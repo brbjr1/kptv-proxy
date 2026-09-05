@@ -389,7 +389,7 @@ var Internal = InternalConstants{
 	SessionCleanupTick:      15 * time.Minute,
 	RegistrationMaxAttempts: 5,
 	RegistrationWindow:      1 * time.Hour,
-	PasswordMinLength:       12,
+	PasswordMinLength:       6,
 	Argon2Memory:            64 * 1024, // 64KB
 	Argon2Iterations:        3,
 	Argon2Parallelism:       2,

@@ -69,6 +69,12 @@ func MigrateFromJSON() {
 			SeriesExcludeRegex     string `json:"seriesExcludeRegex"`
 			VODIncludeRegex        string `json:"vodIncludeRegex"`
 			VODExcludeRegex        string `json:"vodExcludeRegex"`
+			TranscodeEnabled       bool   `json:"transcodeEnabled"`
+			TranscodeResolution    string `json:"transcodeResolution"`
+			UseSourceChannelNumber bool   `json:"useSourceChannelNumber"`
+			StartingChannelNumber  int    `json:"startingChannelNumber"`
+			EPGSources             []string `json:"epgSources"`
+			GroupMap               map[string]string `json:"groupMap"`
 		} `json:"sources"`
 		EPGs []struct {
 			Name  string `json:"name"`
@@ -79,10 +85,14 @@ func MigrateFromJSON() {
 			Name           string `json:"name"`
 			Username       string `json:"username"`
 			Password       string `json:"password"`
+			BaseURLOverride string `json:"baseURLOverride"`
+			M3USortField   string `json:"m3uSortField"`
+			M3USortDirection string `json:"m3uSortDirection"`
 			MaxConnections int    `json:"maxConnections"`
 			EnableLive     bool   `json:"enableLive"`
 			EnableSeries   bool   `json:"enableSeries"`
 			EnableVOD      bool   `json:"enableVOD"`
+			AllowedSources []string `json:"allowedSources"`
 		} `json:"xcOutputAccounts"`
 		SDAccounts []struct {
 			Name            string   `json:"name"`
@@ -139,6 +149,10 @@ func MigrateFromJSON() {
 			LiveIncRegex: s.LiveIncludeRegex, LiveExcRegex: s.LiveExcludeRegex,
 			SeriesIncRegex: s.SeriesIncludeRegex, SeriesExcRegex: s.SeriesExcludeRegex,
 			VODIncRegex: s.VODIncludeRegex, VODExcRegex: s.VODExcludeRegex,
+			TranscodeEnabled: s.TranscodeEnabled, TranscodeResolution: s.TranscodeResolution,
+			UseSourceChannelNumber: s.UseSourceChannelNumber, StartingChannelNumber: s.StartingChannelNumber,
+			EPGSources: s.EPGSources,
+			GroupMap: s.GroupMap,
 		}); err != nil {
 			logger.Error("Migration: failed to insert source %s: %v", s.Name, err)
 			return
@@ -157,8 +171,10 @@ func MigrateFromJSON() {
 	for _, a := range cf.XCOutputAccounts {
 		if _, err := InsertXCAccount(XCAccount{
 			Name: a.Name, Username: a.Username, Password: a.Password,
+			BaseURLOverride: a.BaseURLOverride,
+			M3USortField: a.M3USortField, M3USortDirection: a.M3USortDirection,
 			MaxCnx: a.MaxConnections, EnableLive: a.EnableLive,
-			EnableSeries: a.EnableSeries, EnableVOD: a.EnableVOD,
+			EnableSeries: a.EnableSeries, EnableVOD: a.EnableVOD, AllowedSources: a.AllowedSources,
 		}); err != nil {
 			logger.Error("Migration: failed to insert XC account %s: %v", a.Name, err)
 			return

@@ -22,6 +22,7 @@ async function loadXCAccounts() {
  */
 function renderXCAccounts(accounts) {
     const container = document.getElementById('xc-accounts-container');
+    const globalBaseURL = (adminConfig?.baseURL || '').replace(/\/+$/, '');
 
     if (accounts.length === 0) {
         container.innerHTML = '<div class="bg-orange-900/20 border border-orange-600 text-orange-100 px-4 py-3 rounded">No XC output accounts configured</div>';
@@ -34,14 +35,33 @@ function renderXCAccounts(accounts) {
                 <div class="flex-1">
                     <h4 class="text-lg font-semibold mb-1">${escapeHtml(account.name)}</h4>
                     <div class="text-gray-400 text-sm">Max Connections: ${account.maxConnections}</div>
+                    <div class="text-gray-400 text-sm">Base URL: ${escapeHtml((account.baseURLOverride || globalBaseURL) || '')}${account.baseURLOverride ? ' (override)' : ''}</div>
+                    <div class="text-gray-400 text-sm">${account.allowedSources && account.allowedSources.length > 0 ? `Sources: ${escapeHtml(account.allowedSources.join(', '))}` : 'Sources: All'}</div>
+                    <div class="text-gray-400 text-sm">M3U Sort: ${escapeHtml(account.m3uSortField || 'default')} ${account.m3uSortDirection ? '(' + escapeHtml(account.m3uSortDirection) + ')' : ''}</div>
                 </div>
                 <div class="flex flex-col items-end gap-2 ml-4">
                     <div class="flex items-center gap-2">
                         <button class="font-bold flex items-center gap-1 px-2 py-1 bg-kptv-gray-light border border-kptv-border hover:bg-kptv-border rounded transition-colors text-gray-300 text-sm"
                             title="Xtreme Codes" disabled>XC</button>
                         <button class="flex items-center gap-1 px-2 py-1 bg-kptv-gray-light border border-kptv-border hover:bg-kptv-border rounded transition-colors text-gray-300 text-sm"
+                            title="Copy XC playlist URL"
+                            onclick="copyToClipboard('${(account.baseURLOverride || globalBaseURL).replace(/'/g, "\\'")}' + '/get.php?username=${encodeURIComponent(account.username)}&password=${encodeURIComponent(account.password)}&type=m3u_plus', 'XC playlist URL copied')">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path>
+                            </svg>
+                            Live URL
+                        </button>
+                        <button class="flex items-center gap-1 px-2 py-1 bg-kptv-gray-light border border-kptv-border hover:bg-kptv-border rounded transition-colors text-gray-300 text-sm"
+                            title="Copy XC XMLTV URL"
+                            onclick="copyToClipboard('${(account.baseURLOverride || globalBaseURL).replace(/'/g, "\\'")}' + '/xmltv.php?username=${encodeURIComponent(account.username)}&password=${encodeURIComponent(account.password)}', 'XC EPG URL copied')">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path>
+                            </svg>
+                            EPG URL
+                        </button>
+                        <button class="flex items-center gap-1 px-2 py-1 bg-kptv-gray-light border border-kptv-border hover:bg-kptv-border rounded transition-colors text-gray-300 text-sm"
                             title="Copy base URL"
-                            onclick="copyToClipboard('${(adminConfig?.baseURL || '').replace(/'/g, "\\'")}', 'URL copied')">
+                            onclick="copyToClipboard('${(account.baseURLOverride || globalBaseURL).replace(/'/g, "\\'")}', 'URL copied')">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path>
                             </svg>
@@ -69,7 +89,7 @@ function renderXCAccounts(accounts) {
                             title="M3U Playlists" disabled>M3U</button>
                         <button class="flex items-center gap-1 px-2 py-1 bg-kptv-gray-light border border-kptv-border hover:bg-kptv-border rounded transition-colors text-gray-300 text-sm"
                             title="Copy all playlist URL"
-                            onclick="copyToClipboard('${(adminConfig?.baseURL || '').replace(/'/g, "\\'")}' + '/pl/${escapeHtml(account.username)}/${account.password}', 'All playlist URL copied')">
+                            onclick="copyToClipboard('${(account.baseURLOverride || globalBaseURL).replace(/'/g, "\\'")}' + '/pl/${escapeHtml(account.username)}/${account.password}', 'All playlist URL copied')">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path>
                             </svg>
@@ -77,7 +97,7 @@ function renderXCAccounts(accounts) {
                         </button>
                         <button class="flex items-center gap-1 px-2 py-1 bg-kptv-gray-light border border-kptv-border hover:bg-kptv-border rounded transition-colors text-gray-300 text-sm"
                             title="Copy live playlist URL"
-                            onclick="copyToClipboard('${(adminConfig?.baseURL || '').replace(/'/g, "\\'")}' + '/pl/${escapeHtml(account.username)}/${account.password}/live', 'Live playlist URL copied')">
+                            onclick="copyToClipboard('${(account.baseURLOverride || globalBaseURL).replace(/'/g, "\\'")}' + '/pl/${escapeHtml(account.username)}/${account.password}/live', 'Live playlist URL copied')">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path>
                             </svg>
@@ -85,7 +105,7 @@ function renderXCAccounts(accounts) {
                         </button>
                         <button class="flex items-center gap-1 px-2 py-1 bg-kptv-gray-light border border-kptv-border hover:bg-kptv-border rounded transition-colors text-gray-300 text-sm"
                             title="Copy series playlist URL"
-                            onclick="copyToClipboard('${(adminConfig?.baseURL || '').replace(/'/g, "\\'")}' + '/pl/${escapeHtml(account.username)}/${account.password}/series', 'Series playlist URL copied')">
+                            onclick="copyToClipboard('${(account.baseURLOverride || globalBaseURL).replace(/'/g, "\\'")}' + '/pl/${escapeHtml(account.username)}/${account.password}/series', 'Series playlist URL copied')">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path>
                             </svg>
@@ -93,7 +113,7 @@ function renderXCAccounts(accounts) {
                         </button>
                         <button class="flex items-center gap-1 px-2 py-1 bg-kptv-gray-light border border-kptv-border hover:bg-kptv-border rounded transition-colors text-gray-300 text-sm"
                             title="Copy VOD playlist URL"
-                            onclick="copyToClipboard('${(adminConfig?.baseURL || '').replace(/'/g, "\\'")}' + '/pl/${escapeHtml(account.username)}/${account.password}/vod', 'VOD playlist URL copied')">
+                            onclick="copyToClipboard('${(account.baseURLOverride || globalBaseURL).replace(/'/g, "\\'")}' + '/pl/${escapeHtml(account.username)}/${account.password}/vod', 'VOD playlist URL copied')">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path>
                             </svg>
@@ -101,11 +121,27 @@ function renderXCAccounts(accounts) {
                         </button>
                         <button class="flex items-center gap-1 px-2 py-1 bg-kptv-gray-light border border-kptv-border hover:bg-kptv-border rounded transition-colors text-gray-300 text-sm"
                             title="Copy EPG playlist URL"
-                            onclick="copyToClipboard('${(adminConfig?.baseURL || '').replace(/'/g, "\\'")}' + '/epg/${escapeHtml(account.username)}/${account.password}', 'EPG playlist URL copied')">
+                            onclick="copyToClipboard('${(account.baseURLOverride || globalBaseURL).replace(/'/g, "\\'")}' + '/epg/${escapeHtml(account.username)}/${account.password}', 'EPG playlist URL copied')">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path>
                             </svg>
                             EPG
+                        </button>
+                        <button class="flex items-center gap-1 px-2 py-1 bg-indigo-700 hover:bg-indigo-600 rounded transition-colors text-white text-sm"
+                            title="Open guide viewer"
+                            onclick="openGuideForXCAccount('${((account.baseURLOverride || globalBaseURL) || '').replace(/'/g, "\\'")}', '${escapeHtml(account.username).replace(/'/g, "\\'")}', '${account.password.replace(/'/g, "\\'")}')">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17l6-5-6-5v10z"></path>
+                            </svg>
+                            Guide
+                        </button>
+                        <button class="flex items-center gap-1 px-2 py-1 bg-emerald-700 hover:bg-emerald-600 rounded transition-colors text-white text-sm"
+                            title="Validate EPG ID mapping"
+                            onclick="validateEPGMappingForAccount('${escapeHtml(account.name).replace(/'/g, "\\'")}')">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
+                            </svg>
+                            Validate EPG
                         </button>
                     </div>
                 </div>
@@ -133,6 +169,47 @@ function renderXCAccounts(accounts) {
             </div>
         </div>
     `).join('');
+}
+
+/**
+ * Opens the guide viewer URL for an XC account in a new tab.
+ * @param {string} baseURL
+ * @param {string} username
+ * @param {string} password
+ */
+function openGuideForXCAccount(baseURL, username, password) {
+    const root = (baseURL || '').trim().replace(/\/+$/, '');
+    if (!root) {
+        showNotification('Base URL is not configured', 'danger');
+        return;
+    }
+    const guideURL = `${root}/guide/${encodeURIComponent(username)}/${encodeURIComponent(password)}`;
+    window.open(guideURL, '_blank', 'noopener,noreferrer');
+}
+
+/**
+ * Calls EPG mapping validator for a single account and displays a summary.
+ * @param {string} accountName
+ * @returns {Promise<void>}
+ */
+async function validateEPGMappingForAccount(accountName) {
+    try {
+        const data = await apiCall(`/api/epgs/validate-mapping?account=${encodeURIComponent(accountName)}`);
+        const report = (data?.reports || [])[0];
+        if (!report) {
+            showNotification(`No EPG mapping report found for ${accountName}`, 'warning');
+            return;
+        }
+
+        const ok = (report.playlistEpgIds || 0) > 0 && report.matchedIds === report.playlistEpgIds;
+        const missing = (report.missingPlaylistIds || []).slice(0, 5).join(', ');
+        const summary = `${report.account}: matched ${report.matchedIds}/${report.playlistEpgIds}, xmltv channels ${report.xmltvChannels}, programmes ${report.xmltvProgrammes}${missing ? `, missing sample: ${missing}` : ''}`;
+
+        showNotification(summary, ok ? 'success' : 'warning', 12000);
+        console.log('EPG Mapping Report:', report);
+    } catch (error) {
+        showNotification(`Failed to validate EPG mapping: ${error.message}`, 'danger');
+    }
 }
 
 /**
@@ -168,10 +245,14 @@ function populateXCAccountForm(account, index) {
     document.getElementById('xc-account-name').value = account.name || '';
     document.getElementById('xc-account-username').value = account.username || '';
     document.getElementById('xc-account-password').value = account.password || '';
+    document.getElementById('xc-account-base-url-override').value = account.baseURLOverride || '';
     document.getElementById('xc-account-max-connections').value = account.maxConnections || 10;
+    document.getElementById('xc-account-m3u-sort-field').value = account.m3uSortField || '';
+    document.getElementById('xc-account-m3u-sort-direction').value = account.m3uSortDirection || '';
     document.getElementById('xc-account-enable-live').checked = account.enableLive !== false;
     document.getElementById('xc-account-enable-series').checked = !!account.enableSeries;
     document.getElementById('xc-account-enable-vod').checked = !!account.enableVOD;
+    document.getElementById('xc-account-allowed-sources').value = (account.allowedSources || []).join(', ');
 }
 
 /**
@@ -181,9 +262,13 @@ function clearXCAccountForm() {
     document.getElementById('xc-account-index').value = '';
     document.getElementById('xc-account-form').reset();
     document.getElementById('xc-account-max-connections').value = 10;
+    document.getElementById('xc-account-m3u-sort-field').value = '';
+    document.getElementById('xc-account-m3u-sort-direction').value = '';
+    document.getElementById('xc-account-base-url-override').value = '';
     document.getElementById('xc-account-enable-live').checked = true;
     document.getElementById('xc-account-enable-series').checked = false;
     document.getElementById('xc-account-enable-vod').checked = false;
+    document.getElementById('xc-account-allowed-sources').value = '';
 }
 
 /**
@@ -198,10 +283,17 @@ async function saveXCAccount() {
             name: document.getElementById('xc-account-name').value,
             username: document.getElementById('xc-account-username').value,
             password: document.getElementById('xc-account-password').value,
+            baseURLOverride: (document.getElementById('xc-account-base-url-override').value || '').trim(),
+            m3uSortField: (document.getElementById('xc-account-m3u-sort-field').value || '').trim(),
+            m3uSortDirection: (document.getElementById('xc-account-m3u-sort-direction').value || '').trim(),
             maxConnections: parseInt(document.getElementById('xc-account-max-connections').value) || 10,
             enableLive: document.getElementById('xc-account-enable-live').checked,
             enableSeries: document.getElementById('xc-account-enable-series').checked,
-            enableVOD: document.getElementById('xc-account-enable-vod').checked
+            enableVOD: document.getElementById('xc-account-enable-vod').checked,
+            allowedSources: (document.getElementById('xc-account-allowed-sources').value || '')
+                .split(',')
+                .map(v => v.trim())
+                .filter(v => v.length > 0)
         };
 
         if (!account.name || !account.username || !account.password) {

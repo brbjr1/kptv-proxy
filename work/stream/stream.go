@@ -5,6 +5,7 @@ import (
 	"kptv-proxy/work/constants"
 	"kptv-proxy/work/deadstreams"
 	"kptv-proxy/work/logger"
+	"kptv-proxy/work/notify"
 	"kptv-proxy/work/types"
 	"kptv-proxy/work/utils"
 	"sync/atomic"
@@ -111,6 +112,13 @@ func HandleStreamFailure(stream *types.Stream, cfg *config.Config, channelName s
 			// Confirm successful dead stream recording for audit trail
 			logger.Debug("{stream/stream - HandleStreamFailure} Successfully marked stream as dead in database for channel %s, stream %d: %s",
 				channelName, streamIndex, utils.LogURL(cfg, stream.URL))
+
+			// Send external alert for single-source environments where auto-block means user-visible outage.
+			sourceName := ""
+			if source != nil {
+				sourceName = source.Name
+			}
+			go notify.SendAutoBlocked(channelName, streamIndex, sourceName, int(failures), int(maxFailures))
 		}
 	} else {
 		logger.Debug("{stream/stream - HandleStreamFailure} Stream failure recorded but threshold not exceeded for channel %s, stream %d: %d/%d failures",

@@ -38,8 +38,8 @@ func RegisterRoutes(router *mux.Router, sp *proxy.StreamProxy) {
 
 	// Xtream Codes endpoints — self-authenticating via XC accounts (handled later)
 	router.HandleFunc("/player_api.php", handlers.HandleXCPlayerAPI(sp)).Methods("GET", "POST")
-	router.HandleFunc("/get.php", handlers.HandleXCGetPHP(sp)).Methods("GET")
-	router.HandleFunc("/xmltv.php", handlers.HandleXCXMLTV(sp)).Methods("GET")
+	router.HandleFunc("/get.php", handlers.HandleXCGetPHP(sp)).Methods("GET", "HEAD")
+	router.HandleFunc("/xmltv.php", handlers.HandleXCXMLTV(sp)).Methods("GET", "HEAD")
 	router.HandleFunc("/live/{username}/{password}/{id}", handlers.HandleXCStream(sp)).Methods("GET")
 	router.HandleFunc("/movie/{username}/{password}/{id}", handlers.HandleXCStream(sp)).Methods("GET")
 	router.HandleFunc("/series/{username}/{password}/{id}", handlers.HandleXCStream(sp)).Methods("GET")
@@ -47,6 +47,9 @@ func RegisterRoutes(router *mux.Router, sp *proxy.StreamProxy) {
 	// EPG endpoints
 	router.HandleFunc("/epg/{username}/{password}", handlers.HandleEPG(sp)).Methods("GET")
 	router.HandleFunc("/epg.xml/{username}/{password}", handlers.HandleEPG(sp)).Methods("GET")
+	router.HandleFunc("/guide/{username}/{password}", handlers.HandleGuidePage(sp)).Methods("GET")
+	router.HandleFunc("/guide/{username}/{password}/data", handlers.HandleGuideData(sp)).Methods("GET")
+	router.HandleFunc("/guide/{username}/{password}/stream/{channel}", handlers.HandleGuideStream(sp)).Methods("GET")
 
 	// Prometheus metrics — admin auth protected
 	router.Handle("/metrics", users.RequireAuth(promhttp.Handler().ServeHTTP)).Methods("GET")

@@ -107,7 +107,9 @@ function initScrollToTop() {
 async function loadGlobalSettings() {
     try {
         const config = await apiCall('/api/config');
-        adminConfig = config;
+        // Merge instead of replace so separately loaded arrays
+        // (XC accounts, EPGs, SD accounts) are not dropped.
+        adminConfig = { ...(adminConfig || {}), ...config };
         populateGlobalSettingsForm(config);
     } catch (error) {
         populateGlobalSettingsForm({
@@ -333,9 +335,11 @@ function setupEventListeners() {
     // Source buttons
     document.getElementById('add-source-btn').addEventListener('click', () => showSourceModal());
     document.getElementById('save-source-btn').addEventListener('click', () => saveSource());
+    document.getElementById('source-group-map-detect-btn').addEventListener('click', () => detectSourceGroups());
 
     // EPG buttons
     document.getElementById('add-epg-btn').addEventListener('click', () => showEPGModal());
+    document.getElementById('add-hdhr-epg-btn').addEventListener('click', () => showAddHDHomeRunEPGModal());
     document.getElementById('save-epg-btn').addEventListener('click', () => saveEPG());
 
     // Channel refresh buttons

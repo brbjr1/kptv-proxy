@@ -11,6 +11,7 @@ import (
 	"kptv-proxy/work/types"
 	"kptv-proxy/work/utils"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -53,6 +54,12 @@ type XCVODStream struct {
 	ContainerExtension string `json:"container_extension"` // File format extension (mp4, mkv, etc.) for container type identification
 }
 
+// XCCategory maps XC category metadata returned by category endpoints.
+type XCCategory struct {
+	CategoryID   string `json:"category_id"`
+	CategoryName string `json:"category_name"`
+}
+
 // xcWork represents a batch of live streams to be processed by a worker.
 // The worker pool pattern distributes XC API live stream processing across
 // multiple goroutines for improved CPU utilization and reduced processing time.
@@ -84,28 +91,34 @@ type xcSeriesWork struct {
 //
 // Returns:
 //   - []*types.Stream: slice of processed streams ready for channel aggregation
-func processLiveBatchWorker(batch []XCLiveStream, liveInclude, liveExclude *regexp.Regexp, source *config.SourceConfig) []*types.Stream {
+func processLiveBatchWorker(batch []XCLiveStream, liveInclude, liveExclude *regexp.Regexp, source *config.SourceConfig, liveCategories map[string]string) []*types.Stream {
 	results := make([]*types.Stream, 0, len(batch))
 	logger.Debug("{parser/xtremecodes - processLiveBatchWorker} process the live batch")
 
 	// loop the stream objects
 	for _, stream := range batch {
-		if liveInclude != nil && !liveInclude.MatchString(stream.Name) {
+		groupName := strings.TrimSpace(liveCategories[stream.CategoryID])
+		// Put group first so anchored regex like ^(UK -|US -) can target categories.
+		filterTarget := strings.TrimSpace(groupName + " " + stream.Name)
+		if liveInclude != nil && !liveInclude.MatchString(filterTarget) {
 			continue
 		}
-		if liveExclude != nil && liveExclude.MatchString(stream.Name) {
+		if liveExclude != nil && liveExclude.MatchString(filterTarget) {
 			continue
 		}
 
 		// set the stream URL
 		streamURL := fmt.Sprintf("%s/live/%s/%s/%d.ts", source.URL, source.Username, source.Password, stream.StreamID)
 
-		// setup the group
-		group := "live"
-		if utils.SeriesRegex.MatchString(stream.Name) || utils.SeriesRegex.MatchString(streamURL) {
-			group = "series"
-		} else if utils.VodRegex.MatchString(stream.Name) || utils.VodRegex.MatchString(streamURL) {
-			group = "vod"
+		// Prefer XC category name for group-title; fall back to legacy content classification.
+		group := strings.TrimSpace(liveCategories[stream.CategoryID])
+		if group == "" {
+			group = "live"
+			if utils.SeriesRegex.MatchString(stream.Name) || utils.SeriesRegex.MatchString(streamURL) {
+				group = "series"
+			} else if utils.VodRegex.MatchString(stream.Name) || utils.VodRegex.MatchString(streamURL) {
+				group = "vod"
+			}
 		}
 
 		// create the stream group
@@ -150,21 +163,28 @@ func processLiveBatchWorker(batch []XCLiveStream, liveInclude, liveExclude *rege
 //
 // Returns:
 //   - []*types.Stream: slice of processed series streams ready for channel aggregation
-func processSeriesBatchWorker(batch []XCSeries, seriesInclude, seriesExclude *regexp.Regexp, source *config.SourceConfig) []*types.Stream {
+func processSeriesBatchWorker(batch []XCSeries, seriesInclude, seriesExclude *regexp.Regexp, source *config.SourceConfig, seriesCategories map[string]string) []*types.Stream {
 	results := make([]*types.Stream, 0, len(batch))
 	logger.Debug("{parser/xtremecodes - processSeriesBatchWorker} process the series batch")
 
 	// loop the stream objects
 	for _, serie := range batch {
-		if seriesInclude != nil && !seriesInclude.MatchString(serie.Name) {
+		groupName := strings.TrimSpace(seriesCategories[serie.CategoryID])
+		filterTarget := strings.TrimSpace(groupName + " " + serie.Name)
+		if seriesInclude != nil && !seriesInclude.MatchString(filterTarget) {
 			continue
 		}
-		if seriesExclude != nil && seriesExclude.MatchString(serie.Name) {
+		if seriesExclude != nil && seriesExclude.MatchString(filterTarget) {
 			continue
 		}
 
 		// setup the stream url
 		streamURL := fmt.Sprintf("%s/series/%s/%s/%d.ts", source.URL, source.Username, source.Password, serie.SeriesID)
+
+		group := strings.TrimSpace(seriesCategories[serie.CategoryID])
+		if group == "" {
+			group = "series"
+		}
 
 		// setup the stream
 		s := &types.Stream{
@@ -173,7 +193,7 @@ func processSeriesBatchWorker(batch []XCSeries, seriesInclude, seriesExclude *re
 			Source: source,
 			Attributes: map[string]string{
 				"tvg-name":    serie.Name,
-				"group-title": "series",
+				"group-title": group,
 				"tvg-id":      fmt.Sprintf("%d", serie.SeriesID),
 				"category-id": serie.CategoryID,
 			},
@@ -259,6 +279,10 @@ func ParseXtremeCodesAPI(httpClient *client.HeaderSettingClient, cfg *config.Con
 	var allStreams []*types.Stream
 	var allStreamsMu sync.Mutex
 
+	// Fetch XC category names so group-title preserves provider grouping instead of only live/series/vod buckets.
+	liveCategories := fetchXCCategories(httpClient, cfg, source, rateLimiter, "get_live_categories")
+	seriesCategories := fetchXCCategories(httpClient, cfg, source, rateLimiter, "get_series_categories")
+
 	// try to get the streams
 	liveStreams := fetchXCLiveStreams(httpClient, cfg, source, rateLimiter)
 	logger.Debug("{parser/xtremecodes - ParseXtremeCodesAPI} Fetched %d live streams", len(liveStreams))
@@ -285,7 +309,7 @@ func ParseXtremeCodesAPI(httpClient *client.HeaderSettingClient, cfg *config.Con
 					default:
 					}
 					logger.Debug("{parser/xtremecodes - ParseXtremeCodesAPI} process the live batch %v", i)
-					results := processLiveBatchWorker(work.streams, liveInclude, liveExclude, source)
+					results := processLiveBatchWorker(work.streams, liveInclude, liveExclude, source, liveCategories)
 					resultsChan <- results
 				}
 			}()
@@ -352,7 +376,7 @@ func ParseXtremeCodesAPI(httpClient *client.HeaderSettingClient, cfg *config.Con
 					default:
 					}
 					logger.Debug("{parser/xtremecodes - ParseXtremeCodesAPI} process the series batch %v", i)
-					results := processSeriesBatchWorker(work.series, seriesInclude, seriesExclude, source)
+					results := processSeriesBatchWorker(work.series, seriesInclude, seriesExclude, source, seriesCategories)
 					resultsChan <- results
 				}
 			}()
@@ -395,6 +419,29 @@ func ParseXtremeCodesAPI(httpClient *client.HeaderSettingClient, cfg *config.Con
 		}
 	}
 	return allStreams
+}
+
+func fetchXCCategories(httpClient *client.HeaderSettingClient, cfg *config.Config, source *config.SourceConfig, rateLimiter ratelimit.Limiter, action string) map[string]string {
+	if rateLimiter != nil {
+		rateLimiter.Take()
+	}
+
+	url := fmt.Sprintf("%s/player_api.php?username=%s&password=%s&action=%s", source.URL, source.Username, source.Password, action)
+	categories, err := fetchXCData[XCCategory](httpClient, cfg, source, url)
+	if err != nil || len(categories) == 0 {
+		return map[string]string{}
+	}
+
+	out := make(map[string]string, len(categories))
+	for _, c := range categories {
+		id := strings.TrimSpace(c.CategoryID)
+		name := strings.TrimSpace(c.CategoryName)
+		if id == "" || name == "" {
+			continue
+		}
+		out[id] = name
+	}
+	return out
 }
 
 // fetchXCLiveStreamsWithContext retrieves live television stream data with context support

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"fmt"
+	"hash/fnv"
 	"kptv-proxy/work/buffer"
 	"kptv-proxy/work/cache"
 	"kptv-proxy/work/client"
@@ -21,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +32,20 @@ import (
 	"github.com/puzpuzpuz/xsync/v3"
 	"go.uber.org/ratelimit"
 )
+
+var channelNumberRegex = regexp.MustCompile(`^\d+(?:\.\d+)?$`)
+
+func isJellyfinRequest(r *http.Request) bool {
+	ua := strings.ToLower(strings.TrimSpace(r.Header.Get("User-Agent")))
+	if strings.Contains(ua, "jellyfin") {
+		return true
+	}
+	// Jellyfin clients commonly send Emby compatibility headers.
+	if r.Header.Get("X-Emby-Authorization") != "" || r.Header.Get("X-Emby-Token") != "" {
+		return true
+	}
+	return false
+}
 
 // setup the proxy-wide client semaphore for limiting concurrent outbound requests
 var (
@@ -191,6 +207,7 @@ func (sp *StreamProxy) ImportStreams() {
 				logger.Debug("{proxy/stream - ImportStreams} Parsing M3U8 source: %s", src.Name)
 				streams = parser.ParseM3U8(sp.HttpClient, sp.Config, src, rateLimiter, sp.Cache)
 			}
+			applySourceChannelNumbering(src, streams)
 
 			if sp != nil && sp.FilterManager != nil {
 				beforeFilter := len(streams)
@@ -199,6 +216,7 @@ func (sp *StreamProxy) ImportStreams() {
 					logger.Debug("{proxy/stream - ImportStreams} Filtered %d streams down to %d for source: %s", beforeFilter, len(streams), src.Name)
 				}
 			}
+			applySourceGroupRemap(src, streams)
 
 			if src.Username != "" && src.Password != "" {
 				logger.Debug("{proxy/stream - ImportStreams} Parsed %d streams from Xtreme Codes API: %s", len(streams), utils.LogURL(sp.Config, src.URL))
@@ -271,6 +289,210 @@ func (sp *StreamProxy) ImportStreams() {
 		return true
 	})
 
+	// Remove stale channels that are no longer present after this import cycle
+	// (for example after tightening source include/exclude regex filters).
+	staleCount := 0
+	sp.Channels.Range(func(key string, _ *types.Channel) bool {
+		if _, exists := newChannels.Load(key); !exists {
+			sp.Channels.Delete(key)
+			staleCount++
+		}
+		return true
+	})
+
+	logger.Debug("{proxy/stream - ImportStreams} Imported %d channels, pruned %d stale channels", count, staleCount)
+
+}
+
+func applySourceChannelNumbering(src *config.SourceConfig, streams []*types.Stream) {
+	if src == nil || len(streams) == 0 {
+		return
+	}
+	if !src.UseSourceChannelNumber && src.StartingChannelNumber <= 0 {
+		return
+	}
+	nextAuto := src.StartingChannelNumber
+	for _, stream := range streams {
+		if stream == nil {
+			continue
+		}
+		if stream.Attributes == nil {
+			stream.Attributes = map[string]string{}
+		}
+		num := ""
+		if src.UseSourceChannelNumber {
+			for _, key := range []string{"channel-number", "tvg-chno", "channel-id"} {
+				candidate := strings.TrimSpace(stream.Attributes[key])
+				if candidate != "" && channelNumberRegex.MatchString(candidate) {
+					num = candidate
+					break
+				}
+			}
+		}
+		if num == "" && nextAuto > 0 {
+			num = strconv.Itoa(nextAuto)
+			nextAuto++
+		}
+		if num == "" {
+			continue
+		}
+		stream.Attributes["channel-number"] = num
+		if strings.TrimSpace(stream.Attributes["channel-id"]) == "" {
+			stream.Attributes["channel-id"] = num
+		}
+	}
+}
+
+func applySourceGroupRemap(src *config.SourceConfig, streams []*types.Stream) {
+	if src == nil || len(streams) == 0 || len(src.GroupMap) == 0 {
+		return
+	}
+	lookup := make(map[string]string, len(src.GroupMap))
+	for from, to := range src.GroupMap {
+		key := strings.ToLower(strings.TrimSpace(from))
+		if key == "" {
+			continue
+		}
+		lookup[key] = strings.TrimSpace(to)
+	}
+	if len(lookup) == 0 {
+		return
+	}
+	for _, stream := range streams {
+		if stream == nil {
+			continue
+		}
+		if stream.Attributes == nil {
+			stream.Attributes = map[string]string{}
+		}
+		group := strings.TrimSpace(stream.Attributes["group-title"])
+		if group == "" {
+			group = strings.TrimSpace(stream.Attributes["tvg-group"])
+		}
+		if group == "" {
+			continue
+		}
+		mapped, ok := lookup[strings.ToLower(group)]
+		if !ok {
+			continue
+		}
+		stream.Attributes["kptv-original-group"] = group
+		stream.Attributes["group-title"] = mapped
+		if strings.TrimSpace(stream.Attributes["tvg-group"]) != "" {
+			stream.Attributes["tvg-group"] = mapped
+		}
+	}
+}
+
+func parseChannelNumberForSort(raw string) (major int, minor int, ok bool) {
+	m := channelNumberRegex.FindStringSubmatch(strings.TrimSpace(raw))
+	if len(m) < 2 {
+		return 0, 0, false
+	}
+	maj, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0, 0, false
+	}
+	min := 0
+	if len(m) > 2 && m[2] != "" {
+		min, err = strconv.Atoi(m[2])
+		if err != nil {
+			return 0, 0, false
+		}
+	}
+	return maj, min, true
+}
+
+func resolveChannelNumberForSort(ch *types.Channel) string {
+	if ch == nil {
+		return ""
+	}
+	keys := []string{"channel-number", "tvg-chno", "channel-id"}
+	ch.Mu.RLock()
+	defer ch.Mu.RUnlock()
+
+	bestSet := false
+	bestMajor, bestMinor := 0, 0
+	bestRaw := ""
+	for _, s := range ch.Streams {
+		if s == nil || s.Attributes == nil {
+			continue
+		}
+		for _, key := range keys {
+			raw := strings.TrimSpace(s.Attributes[key])
+			if raw == "" {
+				continue
+			}
+			maj, min, ok := parseChannelNumberForSort(raw)
+			if !ok {
+				continue
+			}
+			if !bestSet || maj < bestMajor || (maj == bestMajor && min < bestMinor) {
+				bestSet = true
+				bestMajor, bestMinor = maj, min
+				bestRaw = raw
+			}
+		}
+	}
+	return bestRaw
+}
+
+func resolveChannelFieldForSort(ch *types.Channel, field string) string {
+	if ch == nil {
+		return ""
+	}
+	field = strings.ToLower(strings.TrimSpace(field))
+	if field == "" {
+		return ""
+	}
+	if field == "channel-number" {
+		return resolveChannelNumberForSort(ch)
+	}
+
+	ch.Mu.RLock()
+	defer ch.Mu.RUnlock()
+	for _, s := range ch.Streams {
+		if s == nil || s.Attributes == nil {
+			continue
+		}
+		if v := strings.TrimSpace(s.Attributes[field]); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func resolvePreferredChannelGroup(ch *types.Channel) string {
+	if ch == nil {
+		return ""
+	}
+	ch.Mu.RLock()
+	defer ch.Mu.RUnlock()
+	for _, s := range ch.Streams {
+		if s == nil || s.Attributes == nil || s.Source == nil || len(s.Source.GroupMap) == 0 {
+			continue
+		}
+		group := strings.TrimSpace(s.Attributes["group-title"])
+		if group == "" {
+			group = strings.TrimSpace(s.Attributes["tvg-group"])
+		}
+		if group != "" {
+			return group
+		}
+	}
+	for _, s := range ch.Streams {
+		if s == nil || s.Attributes == nil {
+			continue
+		}
+		group := strings.TrimSpace(s.Attributes["group-title"])
+		if group == "" {
+			group = strings.TrimSpace(s.Attributes["tvg-group"])
+		}
+		if group != "" {
+			return group
+		}
+	}
+	return ""
 }
 
 // GeneratePlaylist creates and serves a complete M3U8 playlist containing all discovered
@@ -285,10 +507,11 @@ func (sp *StreamProxy) GeneratePlaylist(w http.ResponseWriter, r *http.Request, 
 	logger.Debug("{proxy/stream - GeneratePlaylist} Playlist request from: %s (%s)",
 		r.RemoteAddr, r.Header.Get("User-Agent"))
 
-	// construct cache key per account with optional group filter suffix
-	cacheKey := fmt.Sprintf("playlist_%s", account.Username)
+	// Construct cache key per account settings snapshot, so credential/base-url
+	// changes cannot serve stale playlist entries with old stream URLs.
+	cacheKey := fmt.Sprintf("playlist_%d", playlistCacheFingerprint(account))
 	if groupFilter != "" {
-		cacheKey = fmt.Sprintf("playlist_%s_%s", account.Username, strings.ToLower(groupFilter))
+		cacheKey = fmt.Sprintf("playlist_%d_%s", playlistCacheFingerprint(account), strings.ToLower(groupFilter))
 	}
 
 	// serve from cache if available
@@ -305,9 +528,47 @@ func (sp *StreamProxy) GeneratePlaylist(w http.ResponseWriter, r *http.Request, 
 	channels := sp.getChannelBatch()
 	logger.Debug("{proxy/stream - GeneratePlaylist} Building playlist from %d channels", len(channels))
 
-	// sort channels alphabetically by channel name
+	// sort channels according to account override, or default numeric-aware ordering
+	channelSortNumbers := make([]string, len(channels))
+	channelSortValues := make([]string, len(channels))
+	sortField := ""
+	if account != nil {
+		sortField = strings.TrimSpace(account.M3USortField)
+	}
+	for i, ch := range channels {
+		channelSortNumbers[i] = resolveChannelNumberForSort(ch.channel)
+		if sortField != "" {
+			channelSortValues[i] = resolveChannelFieldForSort(ch.channel, sortField)
+		}
+	}
+	sortDirection := "asc"
+	if account != nil && strings.EqualFold(strings.TrimSpace(account.M3USortDirection), "desc") {
+		sortDirection = "desc"
+	}
+
 	sort.SliceStable(channels, func(i, j int) bool {
-		return strings.ToLower(channels[i].name) < strings.ToLower(channels[j].name)
+		lessIJ := utils.ChannelSortLess(
+			channelSortNumbers[i], channels[i].name,
+			channelSortNumbers[j], channels[j].name,
+		)
+		lessJI := utils.ChannelSortLess(
+			channelSortNumbers[j], channels[j].name,
+			channelSortNumbers[i], channels[i].name,
+		)
+		if sortField != "" {
+			lessIJ = utils.ChannelSortLess(
+				channelSortValues[i], channels[i].name,
+				channelSortValues[j], channels[j].name,
+			)
+			lessJI = utils.ChannelSortLess(
+				channelSortValues[j], channels[j].name,
+				channelSortValues[i], channels[i].name,
+			)
+		}
+		if sortDirection == "desc" {
+			return lessJI
+		}
+		return lessIJ
 	})
 
 	// pre-allocate the builder with a reasonable estimate
@@ -315,29 +576,42 @@ func (sp *StreamProxy) GeneratePlaylist(w http.ResponseWriter, r *http.Request, 
 	var playlist strings.Builder
 	playlist.Grow(estimatedSize)
 	playlist.WriteString("#EXTM3U\n")
+	baseURL := strings.TrimRight(sp.Config.BaseURL, "/")
+	if account != nil && strings.TrimSpace(account.BaseURLOverride) != "" {
+		baseURL = strings.TrimRight(strings.TrimSpace(account.BaseURLOverride), "/")
+	}
 
 	filteredCount := 0
 
 	for _, ch := range channels {
 		ch.channel.Mu.RLock()
 		if len(ch.channel.Streams) > 0 {
+			if !sp.CanAccountAccessChannel(account, ch.channel) {
+				ch.channel.Mu.RUnlock()
+				continue
+			}
 			attrs := ch.channel.Streams[0].Attributes
+			preferredGroup := resolvePreferredChannelGroup(ch.channel)
 
 			// skip channels that don't match the group filter
 			if groupFilter != "" {
-				channelGroup := sp.GetChannelGroup(attrs)
+				channelGroup := preferredGroup
+				if channelGroup == "" {
+					channelGroup = sp.GetChannelGroup(attrs)
+				}
 				if !strings.EqualFold(channelGroup, groupFilter) {
 					ch.channel.Mu.RUnlock()
 					continue
 				}
 			}
 
-			// determine content type from group-title attribute
-			group := strings.ToLower(attrs["group-title"])
+			// Determine content type primarily from stream URL path.
+			// Group names can legitimately contain "Movies" while still being live TV.
+			streamURL := strings.ToLower(ch.channel.Streams[0].URL)
 			contentType := "live"
-			if strings.Contains(group, "series") {
+			if strings.Contains(streamURL, "/series/") {
 				contentType = "series"
-			} else if strings.Contains(group, "vod") || strings.Contains(group, "movie") {
+			} else if strings.Contains(streamURL, "/vod/") || strings.Contains(streamURL, "/movie/") || strings.Contains(streamURL, "/movies/") {
 				contentType = "vod"
 			}
 
@@ -359,12 +633,23 @@ func (sp *StreamProxy) GeneratePlaylist(w http.ResponseWriter, r *http.Request, 
 
 			// write the EXTINF line with all stream attributes
 			playlist.WriteString("#EXTINF:-1")
+			playlist.WriteString(fmt.Sprintf(" tvg-id=\"%d\"", channelIDFromName(ch.name)))
 			for key, value := range attrs {
-				if key != "tvg-name" && key != "duration" {
+				if key != "tvg-name" && key != "duration" && key != "tvg-id" {
 					if strings.ContainsAny(value, ",\"") {
 						value = fmt.Sprintf("%q", value)
 					}
+					if key == "group-title" || key == "tvg-group" {
+						if preferredGroup != "" {
+							value = preferredGroup
+						}
+					}
 					playlist.WriteString(fmt.Sprintf(" %s=\"%s\"", key, value))
+				}
+			}
+			if preferredGroup != "" {
+				if _, ok := attrs["group-title"]; !ok {
+					playlist.WriteString(fmt.Sprintf(" group-title=\"%s\"", preferredGroup))
 				}
 			}
 
@@ -372,7 +657,7 @@ func (sp *StreamProxy) GeneratePlaylist(w http.ResponseWriter, r *http.Request, 
 			cleanName := strings.Trim(ch.name, "\"")
 			playlist.WriteString(fmt.Sprintf(",%s\n", cleanName))
 			safeName := utils.SanitizeChannelName(ch.name)
-			proxyURL := fmt.Sprintf("%s/s/%s/%s/%s", sp.Config.BaseURL, account.Username, account.Password, safeName)
+			proxyURL := fmt.Sprintf("%s/s/%s/%s/%s", baseURL, account.Username, account.Password, safeName)
 			playlist.WriteString(proxyURL + "\n")
 		}
 		ch.channel.Mu.RUnlock()
@@ -395,6 +680,62 @@ func (sp *StreamProxy) GeneratePlaylist(w http.ResponseWriter, r *http.Request, 
 	} else {
 		logger.Debug("{proxy/stream - GeneratePlaylist} Generated playlist for group '%s' with %d channels (out of %d total)", groupFilter, filteredCount, len(channels))
 	}
+}
+
+func channelIDFromName(name string) int {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(name))
+	id := int(h.Sum32() & 0x7FFFFFFF)
+	if id == 0 {
+		id = 1
+	}
+	return id
+}
+
+func playlistCacheFingerprint(account *config.XCOutputAccount) uint32 {
+	if account == nil {
+		return 0
+	}
+	h := fnv.New32a()
+	h.Write([]byte(strings.ToLower(strings.TrimSpace(account.Username))))
+	h.Write([]byte{0})
+	h.Write([]byte(strings.TrimSpace(account.Password)))
+	h.Write([]byte{0})
+	h.Write([]byte(strings.TrimSpace(account.BaseURLOverride)))
+	h.Write([]byte{0})
+	h.Write([]byte(fmt.Sprintf("%t|%t|%t", account.EnableLive, account.EnableSeries, account.EnableVOD)))
+	return h.Sum32()
+}
+
+// CanAccountAccessChannel returns true when account source restrictions allow access
+// to at least one source stream behind the channel. Empty allowlist means all sources.
+func (sp *StreamProxy) CanAccountAccessChannel(account *config.XCOutputAccount, channel *types.Channel) bool {
+	if account == nil || channel == nil {
+		return false
+	}
+	if len(account.AllowedSources) == 0 {
+		return true
+	}
+	allowed := make(map[string]struct{}, len(account.AllowedSources))
+	for _, name := range account.AllowedSources {
+		trimmed := strings.ToLower(strings.TrimSpace(name))
+		if trimmed != "" {
+			allowed[trimmed] = struct{}{}
+		}
+	}
+	if len(allowed) == 0 {
+		return true
+	}
+	channel.Mu.RLock()
+	defer channel.Mu.RUnlock()
+	for _, s := range channel.Streams {
+		if s != nil && s.Source != nil {
+			if _, ok := allowed[strings.ToLower(strings.TrimSpace(s.Source.Name))]; ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // GetChannelGroup extracts the group classification from channel attributes by checking
@@ -689,6 +1030,7 @@ func (sp *StreamProxy) HandleRestreamingClient(w http.ResponseWriter, r *http.Re
 
 	// generate a unique client identifier
 	clientID := fmt.Sprintf("%s-%d", r.RemoteAddr, time.Now().UnixNano())
+	clientIsJellyfin := isJellyfinRequest(r)
 
 	// set streaming response headers
 	w.Header().Set("Content-Type", "video/mp2t")
@@ -715,7 +1057,7 @@ func (sp *StreamProxy) HandleRestreamingClient(w http.ResponseWriter, r *http.Re
 
 	logger.Debug("{proxy/stream - HandleRestreamingClient} Channel %s: Registered client %s", channel.Name, clientID)
 
-	restreamer.AddClient(clientID, w, flusher)
+	restreamer.AddClient(clientID, w, flusher, clientIsJellyfin)
 
 	// only start a watcher if one is not already running for this channel —
 	// calling StartWatching per client connection leaks semaphore slots

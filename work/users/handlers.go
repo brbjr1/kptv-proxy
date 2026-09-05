@@ -198,9 +198,9 @@ func HandleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(req.NewPassword) < 8 {
+	if len(req.NewPassword) < constants.Internal.PasswordMinLength {
 		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "Password must be at least 8 characters"})
+		json.NewEncoder(w).Encode(map[string]string{"error": "Password must be at least " + strconv.Itoa(constants.Internal.PasswordMinLength) + " characters"})
 		return
 	}
 

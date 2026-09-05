@@ -103,25 +103,85 @@ func NewRestreamer(channel *types.Channel, bufferSize int64, httpClient *client.
 	return &Restream{base}
 }
 
+const defaultJellyfinReconnectGracePeriod = 20 * time.Second
+
+func (r *Restream) jellyfinReconnectGracePeriod() time.Duration {
+	if r.Config == nil || r.Config.JellyfinReconnectGrace <= 0 {
+		return defaultJellyfinReconnectGracePeriod
+	}
+	return r.Config.JellyfinReconnectGrace
+}
+
+func (r *Restream) cancelPendingStop() {
+	r.PendingStopMu.Lock()
+	defer r.PendingStopMu.Unlock()
+
+	r.NoClientGraceUntilUnix.Store(0)
+
+	if r.PendingStopTimer != nil {
+		r.PendingStopTimer.Stop()
+		r.PendingStopTimer = nil
+		logger.Debug("{restream/restream - cancelPendingStop} Channel %s: Cancelled pending delayed stop", r.Channel.Name)
+	}
+}
+
+func (r *Restream) scheduleJellyfinDelayedStop() {
+	r.PendingStopMu.Lock()
+	defer r.PendingStopMu.Unlock()
+
+	gracePeriod := r.jellyfinReconnectGracePeriod()
+	graceUntil := time.Now().Add(gracePeriod).Unix()
+	r.NoClientGraceUntilUnix.Store(graceUntil)
+
+	if r.PendingStopTimer != nil {
+		r.PendingStopTimer.Stop()
+	}
+
+	r.PendingStopTimer = time.AfterFunc(gracePeriod, func() {
+		logger.Debug("{restream/restream - scheduleJellyfinDelayedStop} Channel %s: Delayed stop timer fired", r.Channel.Name)
+		r.stopStream()
+		r.PendingStopMu.Lock()
+		r.PendingStopTimer = nil
+		r.PendingStopMu.Unlock()
+	})
+
+	logger.Debug("{restream/restream - scheduleJellyfinDelayedStop} Channel %s: Scheduled delayed stop in %s for Jellyfin reconnect grace",
+		r.Channel.Name, gracePeriod)
+}
+
+func (r *Restream) hasJellyfinClients() bool {
+	hasJellyfin := false
+	r.Clients.Range(func(_ string, c *types.RestreamClient) bool {
+		if c != nil && c.IsJellyfin {
+			hasJellyfin = true
+			return false
+		}
+		return true
+	})
+	return hasJellyfin
+}
+
 // AddClient registers a new client to receive stream data.
 // - id: unique identifier for the client
 // - w: the HTTP response writer
 // - flusher: the HTTP flusher to push data immediately
-func (r *Restream) AddClient(id string, w http.ResponseWriter, flusher http.Flusher) {
+func (r *Restream) AddClient(id string, w http.ResponseWriter, flusher http.Flusher, isJellyfin bool) {
 	if r.Clients == nil {
 		r.Clients = xsync.NewMapOf[string, *types.RestreamClient]()
 	}
 
 	client := &types.RestreamClient{
-		Id:      id,
-		Writer:  w,
-		Flusher: flusher,
-		Done:    make(chan bool),
+		Id:         id,
+		Writer:     w,
+		Flusher:    flusher,
+		Done:       make(chan bool),
+		IsJellyfin: isJellyfin,
 	}
 
 	client.LastSeen.Store(time.Now().Unix())
 	r.Clients.Store(id, client)
 	r.LastActivity.Store(time.Now().Unix())
+	r.cancelPendingStop()
 
 	clientCount := 0
 	r.Clients.Range(func(key string, value *types.RestreamClient) bool {
@@ -185,8 +245,14 @@ func (r *Restream) RemoveClient(id string) {
 			if r.Switching.Load() {
 				logger.Debug("{restream/restream - RemoveClient} Channel %s: No more clients but switch in progress, skipping stop", r.Channel.Name)
 			} else {
-				logger.Debug("{restream/restream - RemoveClient} Channel %s: No more clients", r.Channel.Name)
-				r.stopStream()
+				// Keep current behavior for non-Jellyfin clients; only Jellyfin gets reconnect grace.
+				if client.IsJellyfin {
+					logger.Debug("{restream/restream - RemoveClient} Channel %s: No more clients (Jellyfin), applying reconnect grace", r.Channel.Name)
+					r.scheduleJellyfinDelayedStop()
+				} else {
+					logger.Debug("{restream/restream - RemoveClient} Channel %s: No more clients", r.Channel.Name)
+					r.stopStream()
+				}
 			}
 		}
 	}
@@ -195,6 +261,7 @@ func (r *Restream) RemoveClient(id string) {
 // stopStream forces the restreamer to stop streaming immediately.
 // It cancels the context, destroys the buffer, resets state, and runs GC.
 func (r *Restream) stopStream() {
+	r.cancelPendingStop()
 
 	// Only proceed if running state changes from true → false
 	if r.Running.CompareAndSwap(true, false) {
@@ -581,7 +648,11 @@ func (r *Restream) StreamFromSource(index int) (bool, int64) {
 	}
 
 	// CHECK FFMPEG MODE - with lock already held
-	if r.Config.FFmpegMode {
+	useFFmpeg := r.Config.FFmpegMode
+	if src := r.Channel.Streams[index].Source; src != nil && src.TranscodeEnabled {
+		useFFmpeg = true
+	}
+	if useFFmpeg {
 		streamURL := r.Channel.Streams[index].URL
 		r.Channel.Mu.RUnlock()
 
@@ -642,6 +713,13 @@ func (r *Restream) StreamFromSource(index int) (bool, int64) {
 	stream.Source.ActiveConns.Add(1)
 	defer stream.Source.ActiveConns.Add(-1) // ensure decrement when function exits
 
+	// For direct XC TS URLs, bypass variant probing logic and stream the source URL as-is.
+	// This avoids provider redirect/tracking side effects that can swap to incompatible variants.
+	if shouldBypassVariantHandling(stream.URL) {
+		logger.Debug("{restream/restream - StreamFromSource} Channel %s: Bypassing variant handling for direct TS URL", r.Channel.Name)
+		return r.streamFromURL(stream.URL, stream.Source)
+	}
+
 	// Retrieve variants (single or master playlist)
 	variants, isMaster, err := r.getStreamVariants(stream.URL, stream.Source)
 	if err != nil {
@@ -671,6 +749,11 @@ func (r *Restream) StreamFromSource(index int) (bool, int64) {
 	}
 
 	return r.testAndStreamVariant(variants[0], stream.Source)
+}
+
+func shouldBypassVariantHandling(streamURL string) bool {
+	u := strings.ToLower(strings.TrimSpace(streamURL))
+	return strings.Contains(u, "/live/") && strings.HasSuffix(u, ".ts")
 }
 
 // getStreamVariants fetches a stream URL and determines if it is a master playlist.
