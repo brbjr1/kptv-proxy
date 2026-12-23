@@ -12,6 +12,14 @@ This repo is intentionally customized for this environment. Pulling upstream wit
 - FFmpeg mode availability
 - fallback video behavior
 
+## Updating (Bruce, 2026-12-22)
+
+- This is our own fork (GitHub `brbjr1/kptv-proxy`, public). Never merge, pull or "Sync fork" from the publisher; pushing to
+  `upstream` is blocked in this checkout.
+- Security updates: `go get` the affected libraries and `go mod tidy` in a `golang:1.26-alpine` container, then
+  `docker build --pull -t kptv-proxy:local .`, recreate the container, commit and push to `origin`.
+- Last done 2026-12-22: Go 1.26.12, x/crypto 0.62, x/sys 0.51, compress 1.21. Checked first that the running program matched this source.
+
 ## Tracked repo-level diffs from upstream
 
 These are code or build changes currently present in the working tree.
