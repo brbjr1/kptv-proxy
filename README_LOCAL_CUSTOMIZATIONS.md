@@ -191,7 +191,7 @@ These are not fully represented by git changes alone.
 
 ## Public address (tv.brbjr.com)
 
-- `work/users/middleware.go` `realIP`: uses the last X-Forwarded-For entry, the one NPM adds. The first can be faked, which opened the home-only pages (`/lineup.json`).
+- `work/users/middleware.go` `realIP`: believes X-Forwarded-For only from Docker's networks (NPM), and only its last entry, the one NPM adds. The first can be faked, which opened the home-only pages (`/lineup.json`).
 - `work/users/handlers.go`: 10 wrong passwords per visitor address, then a wait of up to 15 minutes, on the admin sign-in only. Player logins are not limited.
 
 ## Suggested hardening

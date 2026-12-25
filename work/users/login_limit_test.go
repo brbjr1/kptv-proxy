@@ -8,22 +8,38 @@ import (
 
 func TestFakedHomeAddressIsRefused(t *testing.T) {
 	ok := func(w http.ResponseWriter, r *http.Request) {}
-	for fwd, want := range map[string]int{
-		"203.0.113.5":              http.StatusForbidden,
-		"192.168.1.1, 203.0.113.5": http.StatusForbidden,
-		"192.168.20.50":            http.StatusOK,
-		"":                         http.StatusOK,
+	const npm, lan, outside = "172.17.0.16:1234", "192.168.20.50:1234", "203.0.113.5:1234"
+	for _, c := range []struct {
+		peer, fwd string
+		want      int
+	}{
+		{npm, "203.0.113.5", http.StatusForbidden},
+		{npm, "192.168.1.1, 203.0.113.5", http.StatusForbidden},
+		{npm, "192.168.20.50", http.StatusOK},
+		{npm, "", http.StatusOK},
+		{lan, "", http.StatusOK},
+		{lan, "203.0.113.5", http.StatusOK},
+		{outside, "192.168.1.1", http.StatusForbidden},
 	} {
 		r := httptest.NewRequest("GET", "/lineup.json", nil)
-		r.RemoteAddr = "172.17.0.16:1234"
-		if fwd != "" {
-			r.Header.Set("X-Forwarded-For", fwd)
+		r.RemoteAddr = c.peer
+		if c.fwd != "" {
+			r.Header.Set("X-Forwarded-For", c.fwd)
 		}
 		w := httptest.NewRecorder()
 		RequireLocalNetwork(ok)(w, r)
-		if w.Code != want {
-			t.Errorf("X-Forwarded-For %q: got %d, want %d", fwd, w.Code, want)
+		if w.Code != c.want {
+			t.Errorf("from %s, X-Forwarded-For %q: got %d, want %d", c.peer, c.fwd, w.Code, c.want)
 		}
+	}
+}
+
+func TestIPv6VisitorsAreGroupedByNetwork(t *testing.T) {
+	if limiterKey("2001:db8:1:2::1") != limiterKey("2001:db8:1:2:ffff::9") {
+		t.Error("the same /64 should count as one visitor")
+	}
+	if limiterKey("2001:db8:1:2::1") == limiterKey("2001:db8:1:3::1") || limiterKey("203.0.113.5") != "203.0.113.5" {
+		t.Error("other networks should count apart")
 	}
 }
 

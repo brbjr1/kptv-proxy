@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 )
 
@@ -138,19 +139,26 @@ func RequireLocalNetwork(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// realIP extracts the real IP from X-Forwarded-For or RemoteAddr.
+// proxyNetwork is Docker's own networks, where NPM connects from.
+var proxyNetwork = netip.MustParsePrefix("172.16.0.0/12")
+
+// realIP returns the visitor's address. X-Forwarded-For counts only when NPM sent
+// it, and only its last entry, which NPM adds: the rest comes from the visitor.
 func realIP(r *http.Request) string {
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		// The proxy in front (NPM) adds the visitor's address at the end; anything
-		// before that comes from the visitor, who can write what they like there.
-		parts := strings.Split(fwd, ",")
-		return strings.TrimSpace(parts[len(parts)-1])
-	}
-	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
 	}
-	return ip
+	peer, err := netip.ParseAddr(host)
+	if err != nil || !proxyNetwork.Contains(peer.Unmap()) {
+		return host
+	}
+	parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	visitor, err := netip.ParseAddr(strings.TrimSpace(parts[len(parts)-1]))
+	if err != nil {
+		return host
+	}
+	return visitor.Unmap().WithZone("").String()
 }
 
 // isPrivateIP returns true if the IP is RFC1918 or localhost.

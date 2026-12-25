@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"kptv-proxy/work/constants"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,6 +34,15 @@ const (
 	loginMaxFailures = 10
 	loginWindow      = 15 * time.Minute
 )
+
+// limiterKey groups IPv6 visitors by /64: one home or server has a whole one.
+func limiterKey(ip string) string {
+	if a, err := netip.ParseAddr(ip); err == nil && a.Is6() {
+		p, _ := a.WithZone("").Prefix(64)
+		return p.String()
+	}
+	return ip
+}
 
 // takeLoginAttempt counts an attempt before the password is checked, so guesses
 // sent all at once are limited too. False means wait.
@@ -160,7 +170,7 @@ func HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := realIP(r)
+	ip := limiterKey(realIP(r))
 	if !takeLoginAttempt(ip) {
 		http.Error(w, "Too many wrong passwords. Try again in 15 minutes.", http.StatusTooManyRequests)
 		return
