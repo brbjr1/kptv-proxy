@@ -10,11 +10,10 @@ import (
 	"kptv-proxy/work/logger"
 	"kptv-proxy/work/metrics"
 	"kptv-proxy/work/types"
-	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -47,9 +46,9 @@ func (r *Restream) streamWithFFmpeg(streamURL string) (bool, int64) {
 	logger.Debug("{restream/ffmpeg - streamWithFFmpeg} Starting FFmpeg for channel %s with URL: %s", r.Channel.Name, streamURL)
 
 	// Build FFmpeg command arguments
-	// Start with base args to suppress banner and set error-only logging
-	// Progress goes to fd 3 (see followClock)
-	args := []string{"-hide_banner", "-loglevel", "error", "-progress", "pipe:3", "-stats_period", "0.5"}
+	// Start with base args to suppress banner
+	// (level+info also reports the source's first timestamp, see below)
+	args := []string{"-hide_banner", "-nostats", "-loglevel", "level+info"}
 	if streamURL == constants.Internal.FallbackVideoPath {
 		args = append(args, "-re") // a local file: play it at normal speed
 	} else {
@@ -70,6 +69,9 @@ func (r *Restream) streamWithFFmpeg(streamURL string) (bool, int64) {
 
 	// Add input URL and output format args
 	args = append(args, "-i", streamURL)
+
+	// Copied streams can leave out what the provider sends again after a reconnect
+	canSkip := false
 
 	// Per-source transcoding profile has highest priority.
 	if source != nil && source.TranscodeEnabled {
@@ -100,16 +102,14 @@ func (r *Restream) streamWithFFmpeg(streamURL string) (bool, int64) {
 		args = append(args, jellyfinArgs...)
 	} else {
 		args = append(args, r.Config.FFmpegPreOutput...)
+		if slices.Contains(args, "copy") && slices.Contains(args, "mpegts") {
+			canSkip = true
+			args = append(args, "-pes_payload_size", "0") // one audio frame per timestamp
+		}
 	}
 
-	// Clients stay connected while a dropped source is reconnected or switched, but every FFmpeg
-	// starts its timestamps at zero. A recording that saves such a jump back shows the wrong
-	// length and can't be seeked, so continue where the last FFmpeg stopped.
-	clockStart := r.OutputClockUs.Load()
-	if clockStart > 0 {
-		clockStart += clockGapUs
-		args = append(args, "-output_ts_offset", fmt.Sprintf("%dus", clockStart))
-	}
+	// Keep output time = source time - start, so the clock below can tell what was already sent
+	args = append(args, "-avoid_negative_ts", "disabled")
 
 	args = append(args, "pipe:1")
 
@@ -137,33 +137,13 @@ func (r *Restream) streamWithFFmpeg(streamURL string) (bool, int64) {
 		return false, 0
 	}
 
-	// FFmpeg reports how far its output has got on this pipe
-	progressRead, progressWrite, err := os.Pipe()
-	if err != nil {
-		logger.Error("{restream/ffmpeg - streamWithFFmpeg} Failed to create progress pipe for channel %s: %v", r.Channel.Name, err)
-		return false, 0
-	}
-	cmd.ExtraFiles = []*os.File{progressWrite}
-
 	// Start the FFmpeg process
-	err = cmd.Start()
-	progressWrite.Close()
-	if err != nil {
-		progressRead.Close()
+	if err := cmd.Start(); err != nil {
 		logger.Error("{restream/ffmpeg - streamWithFFmpeg} Failed to start FFmpeg for channel %s: %v", r.Channel.Name, err)
 		return false, 0
 	}
 
 	logger.Debug("{restream/ffmpeg - streamWithFFmpeg} Process started for channel %s with PID: %d", r.Channel.Name, cmd.Process.Pid)
-
-	clockDone := make(chan struct{})
-	go func() {
-		defer close(clockDone)
-		defer progressRead.Close()
-		followClock(progressRead, clockStart, &r.OutputClockUs)
-	}()
-	// Runs after the kill below, so the next FFmpeg starts from this one's last timestamp
-	defer func() { <-clockDone }()
 
 	// Ensure FFmpeg process is killed on exit (even if goroutine panics)
 	// Using negative PID kills the entire process group
@@ -189,11 +169,25 @@ func (r *Restream) streamWithFFmpeg(streamURL string) (bool, int64) {
 	}()
 
 	// Goroutine to capture and log FFmpeg stderr output
+	sourceStart := make(chan float64, 1)
 	go func() {
 		scanner := bufio.NewScanner(stderr)
 		for scanner.Scan() {
 			// Log FFmpeg errors/warnings as debug since we already log major errors separately
-			logger.Debug("{restream/ffmpeg - streamWithFFmpeg} Channel %s: %s", r.Channel.Name, scanner.Text())
+			line := scanner.Text()
+			if strings.Contains(line, "[info]") {
+				if _, rest, found := strings.Cut(line, ", start: "); found {
+					value, _, _ := strings.Cut(rest, ",")
+					if start, err := strconv.ParseFloat(value, 64); err == nil {
+						select {
+						case sourceStart <- start:
+						default:
+						}
+					}
+				}
+				continue // the rest is noise, and has the source URL
+			}
+			logger.Debug("{restream/ffmpeg - streamWithFFmpeg} Channel %s: %s", r.Channel.Name, line)
 		}
 		if err := scanner.Err(); err != nil {
 			logger.Error("{restream/ffmpeg - streamWithFFmpeg} reading stderr for channel %s: %v", r.Channel.Name, err)
@@ -201,6 +195,7 @@ func (r *Restream) streamWithFFmpeg(streamURL string) (bool, int64) {
 	}()
 
 	// Initialize stream processing variables
+	var clock *types.ClockRun
 	var totalBytes int64
 	bufPtr := getStreamBuffer()
 	buf := *bufPtr
@@ -250,8 +245,21 @@ func (r *Restream) streamWithFFmpeg(streamURL string) (bool, int64) {
 
 		// Read data from FFmpeg stdout
 		n, err := stdout.Read(buf)
+		data := buf[:n]
 		if n > 0 {
-			data := buf[:n]
+			if clock == nil {
+				start := -1.0
+				if streamURL != constants.Internal.FallbackVideoPath {
+					select {
+					case start = <-sourceStart:
+					case <-time.After(2 * time.Second):
+					}
+				}
+				clock = r.Clock.Start(start, canSkip)
+			}
+			data = clock.Process(data)
+		}
+		if len(data) > 0 {
 
 			// Attempt to write data to ring buffer
 			if !r.SafeBufferWrite(data) {
@@ -335,28 +343,6 @@ func (r *Restream) streamWithFFmpeg(streamURL string) (bool, int64) {
 
 		// Successful read with no errors - reset counter
 		consecutiveErrors = 0
-	}
-}
-
-// clockGapUs keeps the first frames of the next FFmpeg after the last ones of the one before.
-const clockGapUs = 200_000
-
-// followClock reads FFmpeg's -progress output until it ends and moves clock on to
-// start + out_time_us (which FFmpeg reports without -output_ts_offset). It never goes back.
-func followClock(progress io.Reader, start int64, clock *atomic.Int64) {
-	scanner := bufio.NewScanner(progress)
-	for scanner.Scan() {
-		value, found := strings.CutPrefix(scanner.Text(), "out_time_us=")
-		if !found {
-			continue
-		}
-		us, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-		if err != nil || us <= 0 { // "N/A" before the first packet
-			continue
-		}
-		if now := start + us; now > clock.Load() {
-			clock.Store(now)
-		}
 	}
 }
 

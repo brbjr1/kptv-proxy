@@ -19,6 +19,7 @@ import (
 	"kptv-proxy/work/watcher"
 	"strconv"
 
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -1057,7 +1058,8 @@ func (sp *StreamProxy) HandleRestreamingClient(w http.ResponseWriter, r *http.Re
 
 	logger.Debug("{proxy/stream - HandleRestreamingClient} Channel %s: Registered client %s", channel.Name, clientID)
 
-	restreamer.AddClient(clientID, w, flusher, clientIsJellyfin)
+	viewerHost, _, _ := net.SplitHostPort(r.RemoteAddr)
+	restreamer.AddClient(clientID, w, flusher, clientIsJellyfin, viewerHost+" "+r.UserAgent())
 
 	// only start a watcher if one is not already running for this channel —
 	// calling StartWatching per client connection leaks semaphore slots

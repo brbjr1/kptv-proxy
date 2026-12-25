@@ -155,7 +155,8 @@ func (r *Restream) hasJellyfinClients() bool {
 // - id: unique identifier for the client
 // - w: the HTTP response writer
 // - flusher: the HTTP flusher to push data immediately
-func (r *Restream) AddClient(id string, w http.ResponseWriter, flusher http.Flusher, isJellyfin bool) {
+// - viewer: address and player, to recognise a viewer who reconnects
+func (r *Restream) AddClient(id string, w http.ResponseWriter, flusher http.Flusher, isJellyfin bool, viewer string) {
 	if r.Clients == nil {
 		r.Clients = xsync.NewMapOf[string, *types.RestreamClient]()
 	}
@@ -166,6 +167,7 @@ func (r *Restream) AddClient(id string, w http.ResponseWriter, flusher http.Flus
 		Flusher:    flusher,
 		Done:       make(chan bool),
 		IsJellyfin: isJellyfin,
+		Viewer:     viewer,
 	}
 
 	client.LastSeen.Store(time.Now().Unix())
@@ -179,9 +181,8 @@ func (r *Restream) AddClient(id string, w http.ResponseWriter, flusher http.Flus
 		return true
 	})
 
-	// Nobody has seen an earlier clock: start again at zero
 	if clientCount == 1 {
-		r.OutputClockUs.Store(0)
+		r.Clock.Join(viewer)
 	}
 
 	metrics.ClientsConnected.WithLabelValues(r.Channel.Name).Set(float64(clientCount))
@@ -235,6 +236,8 @@ func (r *Restream) RemoveClient(id string) {
 		logger.Debug("{restream/restream - RemoveClient} Channel %s: Client %s removed, remaining: %d", r.Channel.Name, id, clientCount)
 
 		if clientCount == 0 {
+			r.Clock.Leave(client.Viewer)
+
 			// do not stop the stream if a watcher-initiated switch is in progress —
 			// the new goroutine is starting up and needs the context and buffer intact
 			if r.Switching.Load() {
