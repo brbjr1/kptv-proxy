@@ -189,6 +189,11 @@ These are not fully represented by git changes alone.
   - `US | TBS`
 - Confirm no unexpected endless fallback loop to `/static/loading.ts`
 
+## Public address (tv.brbjr.com)
+
+- `work/users/middleware.go` `realIP`: uses the last X-Forwarded-For entry, the one NPM adds. The first can be faked, which opened the home-only pages (`/lineup.json`).
+- `work/users/handlers.go`: 10 wrong passwords per visitor address, then a wait of up to 15 minutes, on the admin sign-in only. Player logins are not limited.
+
 ## Suggested hardening
 
 - Bake desired fallback clip into image build instead of manual container copy.

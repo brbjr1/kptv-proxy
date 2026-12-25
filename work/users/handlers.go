@@ -17,6 +17,53 @@ var registerLimiter = struct {
 	resetAt  time.Time
 }{resetAt: time.Now().Add(constants.Internal.RegistrationWindow)}
 
+// loginLimiter counts wrong passwords on the admin page per visitor address.
+// Player logins (Xtream, playlists) don't pass through here.
+var loginLimiter = struct {
+	mu   sync.Mutex
+	seen map[string]loginFailures
+}{seen: map[string]loginFailures{}}
+
+type loginFailures struct {
+	count   int
+	resetAt time.Time
+}
+
+const (
+	loginMaxFailures = 10
+	loginWindow      = 15 * time.Minute
+)
+
+// takeLoginAttempt counts an attempt before the password is checked, so guesses
+// sent all at once are limited too. False means wait.
+func takeLoginAttempt(ip string) bool {
+	loginLimiter.mu.Lock()
+	defer loginLimiter.mu.Unlock()
+	now := time.Now()
+	for k, f := range loginLimiter.seen {
+		if now.After(f.resetAt) {
+			delete(loginLimiter.seen, k)
+		}
+	}
+	f, ok := loginLimiter.seen[ip]
+	if !ok {
+		f.resetAt = now.Add(loginWindow)
+	}
+	if f.count >= loginMaxFailures {
+		return false
+	}
+	f.count++
+	loginLimiter.seen[ip] = f
+	return true
+}
+
+// clearLoginAttempts forgets a visitor's wrong tries after a right password.
+func clearLoginAttempts(ip string) {
+	loginLimiter.mu.Lock()
+	defer loginLimiter.mu.Unlock()
+	delete(loginLimiter.seen, ip)
+}
+
 // HandleRegisterPage serves the registration form.
 func HandleRegisterPage(w http.ResponseWriter, r *http.Request) {
 	count, err := UserCount()
@@ -113,6 +160,12 @@ func HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ip := realIP(r)
+	if !takeLoginAttempt(ip) {
+		http.Error(w, "Too many wrong passwords. Try again in 15 minutes.", http.StatusTooManyRequests)
+		return
+	}
+
 	// Try username first, then email
 	user, err := GetUserByUsername(identifier)
 	if err != nil {
@@ -128,6 +181,8 @@ func HandleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?error=Invalid+credentials", http.StatusFound)
 		return
 	}
+
+	clearLoginAttempts(ip)
 
 	sessionID, err := CreateSession(user.ID, user.Username, user.Name, rememberMe)
 	if err != nil {

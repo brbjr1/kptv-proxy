@@ -141,9 +141,10 @@ func RequireLocalNetwork(next http.HandlerFunc) http.HandlerFunc {
 // realIP extracts the real IP from X-Forwarded-For or RemoteAddr.
 func realIP(r *http.Request) string {
 	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		// X-Forwarded-For can be a comma-separated list — take the first
+		// The proxy in front (NPM) adds the visitor's address at the end; anything
+		// before that comes from the visitor, who can write what they like there.
 		parts := strings.Split(fwd, ",")
-		return strings.TrimSpace(parts[0])
+		return strings.TrimSpace(parts[len(parts)-1])
 	}
 	ip, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
