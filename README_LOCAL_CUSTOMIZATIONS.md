@@ -62,6 +62,13 @@ These are code or build changes currently present in the working tree.
 - Why:
   - Variant/tracking resolution could redirect to undesirable variants for some channels.
 
+- One clock per viewing (2026-12-25; also `work/restream/ffmpeg.go`, `OutputClockUs` in `work/types/types.go`): when the provider drops, the next FFmpeg continues the timestamps of the last one (`-progress pipe:3` tells how far it got, `-output_ts_offset` sets the start). They restart at zero only when the first client connects.
+- The loading clip plays once, at normal speed and on the same clock, and then each source is tried again, for as long as clients stay (`playFallbackVideo`). Before, one refused connection meant the clip forever.
+- Why:
+  - Channels DVR saves the stream as it comes: a restarted clock gave recordings a wrong length and broke seeking.
+  - A recording on 2026-12-24 lost its last 21 minutes to the clip after four refusals (403) within 3 seconds.
+- Check: `TestClockContinuesAfterSourceDrops` (needs ffmpeg).
+
 ### `work/notify/pushover.go`
 
 - Added Pushover notifier helper for auto-block events.

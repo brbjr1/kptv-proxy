@@ -15,7 +15,6 @@ import (
 	"kptv-proxy/work/stream"
 	"kptv-proxy/work/types"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,15 +23,6 @@ import (
 
 	"github.com/puzpuzpuz/xsync/v3"
 	"go.uber.org/ratelimit"
-)
-
-// fallback video cache variables
-// these will be used to cache the local fallback video when it's available
-// and necessary to do so
-var (
-	fallbackVideoCache     []byte
-	fallbackVideoCacheMu   sync.RWMutex
-	fallbackVideoCachePath string
 )
 
 // streamBufferPool provides a sync.Pool for reusing 32KB buffers during stream
@@ -188,6 +178,11 @@ func (r *Restream) AddClient(id string, w http.ResponseWriter, flusher http.Flus
 		clientCount++
 		return true
 	})
+
+	// Nobody has seen an earlier clock: start again at zero
+	if clientCount == 1 {
+		r.OutputClockUs.Store(0)
+	}
 
 	metrics.ClientsConnected.WithLabelValues(r.Channel.Name).Set(float64(clientCount))
 
@@ -347,8 +342,17 @@ func (r *Restream) Stream() {
 	triedPreferred := false                                                          // whether the preferred was tried
 	consecutiveFailures := make(map[int]int)                                         // map of stream index → consecutive failures
 
-	// Loop until all attempts exhausted
-	for totalAttempts < maxTotalAttempts {
+	for {
+		// All sources failed: show the loading clip once, then try each source again, for as long as
+		// clients stay. One try per source, so a long outage doesn't auto-block the channel.
+		if totalAttempts >= maxTotalAttempts {
+			logger.Debug("{restream/restream - Stream} Channel %s: All streams failed after %d attempts", r.Channel.Name, totalAttempts)
+			r.playFallbackVideo()
+			totalAttempts = 0
+			maxTotalAttempts = streamCount
+			consecutiveFailures = make(map[int]int)
+		}
+
 		select {
 		case <-r.Ctx.Done():
 			isManualSwitch := r.ManualSwitch.Load()
@@ -507,6 +511,7 @@ func (r *Restream) Stream() {
 
 				// clients still connected — segment boundary, reconnect immediately
 				totalAttempts = 0
+				maxTotalAttempts = streamCount * constants.Internal.StreamMaxAttemptsMultiplier
 				consecutiveFailures = make(map[int]int)
 				triedPreferred = false
 				continue
@@ -599,29 +604,6 @@ func (r *Restream) Stream() {
 		}
 
 	}
-
-	// If we reached here, all streams failed
-	logger.Debug("{restream/restream - Stream} Channel %s: All streams failed after %d attempts", r.Channel.Name, totalAttempts)
-
-	// Log final failure counts
-	for streamIdx, failures := range consecutiveFailures {
-		if failures > 0 {
-			logger.Debug("{restream/restream - Stream} Channel %s: Stream %d had %d consecutive failures",
-				r.Channel.Name, streamIdx, failures)
-		}
-	}
-
-	// Start fallback video if we still have clients
-	clientCount := 0
-	r.Clients.Range(func(key string, value *types.RestreamClient) bool {
-		clientCount++
-		return true
-	})
-
-	if clientCount > 0 {
-		r.streamFallbackVideo()
-	}
-
 }
 
 // StreamFromSource attempts to stream from a specific source index.
@@ -1314,169 +1296,18 @@ func (r *Restream) trackStreamStart() time.Time {
 	return time.Now()
 }
 
-// streamFallbackVideo streams the offline video in a loop when all streams fail
-func (r *Restream) streamFallbackVideo() {
-	// Local path inside container - copy loading.ts here
-	fallbackPath := constants.Internal.FallbackVideoPath
+// playFallbackVideo shows the loading clip once to the connected clients. It goes through FFmpeg like
+// a source, so it plays at normal speed and its timestamps continue the clients' clock.
+func (r *Restream) playFallbackVideo() {
+	logger.Debug("{restream/restream - playFallbackVideo} Channel %s: Playing loading clip", r.Channel.Name)
 
-	logger.Debug("{restream/restream - streamFallbackVideo} Channel %s: Starting fallback video loop", r.Channel.Name)
+	r.resetBufferSafely()
+	r.streamWithFFmpeg(constants.Internal.FallbackVideoPath)
 
-	// ensure buffer is valid before attempting fallback streaming —
-	// it may have been destroyed by a prior ForceStreamSwitch
-	if r.Buffer == nil || r.Buffer.IsDestroyed() {
-		bufferSize := r.Config.BufferSizePerStream * 1024 * 1024
-		r.Buffer = bbuffer.NewRingBuffer(bufferSize)
-		logger.Debug("{restream/restream - streamFallbackVideo} Channel %s: Recreated destroyed buffer for fallback", r.Channel.Name)
-	}
-
-	for {
-		select {
-		case <-r.Ctx.Done():
-			logger.Debug("{restream/restream - streamFallbackVideo} Channel %s: Context cancelled", r.Channel.Name)
-
-			return
-		default:
-		}
-
-		// Check if we still have clients
-		clientCount := 0
-		r.Clients.Range(func(key string, value *types.RestreamClient) bool {
-			clientCount++
-			return true
-		})
-
-		if clientCount == 0 {
-			logger.Debug("{restream/restream - streamFallbackVideo} Channel %s: No clients remaining", r.Channel.Name)
-
-			return
-		}
-
-		logger.Debug("{restream/restream - streamFallbackVideo} Channel %s: Starting fallback video playback for %d clients", r.Channel.Name, clientCount)
-
-		// Stream the local fallback video
-		r.streamLocalFallback(fallbackPath)
-
-		// Brief pause before restarting loop
-		select {
-		case <-r.Ctx.Done():
-			return
-		case <-time.After(constants.Internal.FallbackVideoLoopDelay):
-			continue
-		}
-	}
-}
-
-// streamLocalFallback streams a local .ts file in a loop
-func (r *Restream) streamLocalFallback(filePath string) {
-	logger.Debug("{restream/restream - streamLocalFallback} Channel %s: Starting local fallback from %s", r.Channel.Name, filePath)
-
-	// Load fallback video into cache if not already loaded
-	fallbackVideoCacheMu.RLock()
-	needsLoad := fallbackVideoCachePath != filePath || len(fallbackVideoCache) == 0
-	fallbackVideoCacheMu.RUnlock()
-
-	if needsLoad {
-		fallbackVideoCacheMu.Lock()
-		// Double-check after acquiring write lock
-		if fallbackVideoCachePath != filePath || len(fallbackVideoCache) == 0 {
-			data, err := os.ReadFile(filePath)
-			if err != nil {
-				fallbackVideoCacheMu.Unlock()
-				logger.Debug("{restream/restream - streamLocalFallback} Channel %s: Failed to load file: %v", r.Channel.Name, err)
-
-				return
-			}
-			fallbackVideoCache = data
-			fallbackVideoCachePath = filePath
-			logger.Debug("{restream/restream - streamLocalFallback} Cached fallback video: %d bytes", len(data))
-
-		}
-		fallbackVideoCacheMu.Unlock()
-	}
-
-	fallbackVideoCacheMu.RLock()
-	videoData := fallbackVideoCache
-	fallbackVideoCacheMu.RUnlock()
-
-	bufPtr := getStreamBuffer()
-	buf := *bufPtr
-	defer putStreamBuffer(bufPtr)
-
-	lastActivityUpdate := time.Now()
-	totalBytes := int64(0)
-	offset := 0
-
-	for {
-		select {
-		case <-r.Ctx.Done():
-			logger.Debug("{restream/restream - streamLocalFallback} Channel %s: Context cancelled after %d bytes", r.Channel.Name, totalBytes)
-
-			return
-		default:
-		}
-
-		// Check if we still have clients
-		clientCount := 0
-		r.Clients.Range(func(key string, value *types.RestreamClient) bool {
-			clientCount++
-			return true
-		})
-
-		if clientCount == 0 {
-			logger.Debug("{restream/restream - streamLocalFallback} Channel %s: No clients remaining", r.Channel.Name)
-			return
-		}
-
-		// Read from cached memory
-		remaining := len(videoData) - offset
-		if remaining <= 0 {
-
-			// Loop back to beginning
-			offset = 0
-			remaining = len(videoData)
-			logger.Debug("{restream/restream - streamLocalFallback} Channel %s: Looping fallback video", r.Channel.Name)
-
-		}
-
-		n := copy(buf, videoData[offset:])
-		offset += n
-		var err error
-		if offset >= len(videoData) {
-			err = io.EOF
-		}
-
-		if n > 0 {
-			totalBytes += int64(n)
-			chunk := buf[:n]
-
-			if !r.SafeBufferWrite(chunk) {
-				logger.Debug("{restream/restream - streamLocalFallback} Channel %s: Buffer write failed", r.Channel.Name)
-				return
-			}
-
-			activeClients := r.DistributeToClients(chunk)
-			if activeClients == 0 {
-				logger.Debug("{restream/restream - streamLocalFallback} Channel %s: No active clients after distribute", r.Channel.Name)
-				return
-			}
-
-			// Update activity timestamp periodically
-			now := time.Now()
-			if now.Sub(lastActivityUpdate) > constants.Internal.StreamActivityUpdateInterval {
-				r.LastActivity.Store(now.Unix())
-				lastActivityUpdate = now
-			}
-
-			// Throttle to approximate real-time playback (~1MB/sec for typical streams)
-			time.Sleep(time.Duration(n) * time.Microsecond / 2)
-		}
-
-		if err != nil {
-			if err == io.EOF {
-				// Already handled by offset reset above
-				continue
-			}
-		}
+	// Also keeps retries apart when the clip can't be played
+	select {
+	case <-r.Ctx.Done():
+	case <-time.After(constants.Internal.FallbackVideoLoopDelay):
 	}
 }
 

@@ -100,6 +100,7 @@ type Restreamer struct {
 	SwitchNotify            chan struct{}                              // closed on watcher switch to force client reconnection
 	PendingStopMu           sync.Mutex                                 // guards delayed stop timer lifecycle
 	PendingStopTimer        *time.Timer                                // optional delayed stop timer (Jellyfin-only reconnect grace)
+	OutputClockUs           atomic.Int64                               // how far the clock clients see has got (microseconds); the next FFmpeg continues from it
 	NoClientGraceUntilUnix  atomic.Int64                               // unix timestamp until which zero-client gaps are tolerated (Jellyfin reconnect grace)
 
 }

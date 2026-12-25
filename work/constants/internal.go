@@ -41,11 +41,11 @@ type InternalConstants struct {
 	StreamTestBufferSize      int           // Byte count read during variant content-inspection test
 
 	// -------------------------------------------------------------------------
-	// work/restream/restream.go — streamFallbackVideo() / streamLocalFallback()
+	// work/restream/restream.go — playFallbackVideo()
 	// -------------------------------------------------------------------------
 	OversizedBufferMultiplier int           // Multiplier used to detect and discard oversized buffers in the pool
 	FallbackVideoPath         string        // Container-local path to the fallback .ts file streamed when all sources fail
-	FallbackVideoLoopDelay    time.Duration // Pause between fallback video loop iterations
+	FallbackVideoLoopDelay    time.Duration // Pause after the clip, before the sources are tried again
 
 	// -------------------------------------------------------------------------
 	// work/restream/restream.go — monitorClientHealth()
