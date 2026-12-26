@@ -1029,6 +1029,28 @@ func (sp *StreamProxy) HandleRestreamingClient(w http.ResponseWriter, r *http.Re
 		channel.Mu.RUnlock()
 	}
 
+	// a feed too many makes the provider cut one that somebody is watching or recording: wait for a
+	// free one, or say no while the client can still be told
+	index := atomic.LoadInt32(&channel.PreferredStreamIndex)
+	if channel.Restreamer.Running.Load() {
+		index = atomic.LoadInt32(&channel.Restreamer.CurrentIndex)
+	}
+	channel.Mu.RLock()
+	var source *config.SourceConfig
+	if index >= 0 && int(index) < len(channel.Streams) {
+		source = channel.Streams[index].Source
+	}
+	channel.Mu.RUnlock()
+	if source != nil {
+		release, ok := restream.HoldFeed(r.Context(), channel.Restreamer, source, true)
+		if !ok {
+			logger.Warn("{proxy/stream - HandleRestreamingClient} Channel %s: all %d feeds of %s are in use, refused", channel.Name, source.MaxConnections, source.Name)
+			http.Error(w, "All feeds of this provider are in use", http.StatusServiceUnavailable)
+			return
+		}
+		defer release()
+	}
+
 	// generate a unique client identifier
 	clientID := fmt.Sprintf("%s-%d", r.RemoteAddr, time.Now().UnixNano())
 	clientIsJellyfin := isJellyfinRequest(r)

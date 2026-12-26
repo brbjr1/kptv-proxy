@@ -523,15 +523,17 @@ func (r *Restream) Stream() {
 		}
 
 		// If we reach here, either it was a failure or brief success - continue to next stream
-		// Increment consecutive failure count
-		consecutiveFailures[currentIdx]++
+		// Increment consecutive failure count (a busy account says nothing about the stream)
+		if bytesTransferred != feedBusy {
+			consecutiveFailures[currentIdx]++
+		}
 
 		// debug logging
 		logger.Debug("{restream/restream - Stream} Channel %s: Stream %d failed (consecutive failures: %d)",
 			r.Channel.Name, currentIdx, consecutiveFailures[currentIdx])
 
 		// Handle multiple failures → mark stream as bad
-		if consecutiveFailures[currentIdx] >= constants.Internal.StreamConsecutiveFailureThreshold {
+		if bytesTransferred != feedBusy && consecutiveFailures[currentIdx] >= constants.Internal.StreamConsecutiveFailureThreshold {
 			r.Channel.Mu.RLock()
 			if currentIdx < len(r.Channel.Streams) {
 				currentStream := r.Channel.Streams[currentIdx]
@@ -638,8 +640,16 @@ func (r *Restream) StreamFromSource(index int) (bool, int64) {
 		useFFmpeg = true
 	}
 	if useFFmpeg {
-		streamURL := r.Channel.Streams[index].URL
+		streamURL, source := r.Channel.Streams[index].URL, r.Channel.Streams[index].Source
 		r.Channel.Mu.RUnlock()
+
+		if source != nil {
+			release, ok := HoldFeed(r.Ctx, r.Restreamer, source, false)
+			if !ok {
+				return false, feedBusy
+			}
+			defer release()
+		}
 
 		// debug logger
 		logger.Debug("{restream/restream - StreamFromSource} Channel %s", r.Channel.Name)
@@ -689,14 +699,12 @@ func (r *Restream) StreamFromSource(index int) (bool, int64) {
 	}
 
 	// Enforce connection limit for this source
-	if stream.Source.ActiveConns.Load() >= int32(stream.Source.MaxConnections) {
+	release, ok := HoldFeed(r.Ctx, r.Restreamer, stream.Source, false)
+	if !ok {
 		logger.Debug("{restream/restream - StreamFromSource} Channel %s: Stream %d source at max connections (%d)", r.Channel.Name, index, stream.Source.MaxConnections)
-		return false, 0
+		return false, feedBusy
 	}
-
-	// Increment active connections for the source
-	stream.Source.ActiveConns.Add(1)
-	defer stream.Source.ActiveConns.Add(-1) // ensure decrement when function exits
+	defer release()
 
 	// For direct XC TS URLs, bypass variant probing logic and stream the source URL as-is.
 	// This avoids provider redirect/tracking side effects that can swap to incompatible variants.
