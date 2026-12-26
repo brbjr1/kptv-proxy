@@ -30,6 +30,7 @@ type StreamClock struct {
 	run      *ClockRun
 	viewer   string
 	left     time.Time
+	wait     time.Duration // how long an FFmpeg must have run before it is restarted for a stuck clock
 }
 
 // ClockRun is the output of one FFmpeg.
@@ -62,6 +63,28 @@ func (c *StreamClock) Leave(viewer string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.viewer, c.left = viewer, time.Now()
+}
+
+// Forget is called when the provider's clock started again: what was sent can't be recognised any more.
+func (c *StreamClock) Forget() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.last, c.key, c.offsetOK = nil, 0, false
+}
+
+// MayRestart says if an FFmpeg with a stuck clock that ran this long may be started again. The wait
+// doubles each time, so a feed that is always like this doesn't make the provider see constant reconnects.
+func (c *StreamClock) MayRestart(ran time.Duration) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ran > 5*time.Minute {
+		c.wait = 0
+	}
+	if ran < c.wait {
+		return false
+	}
+	c.wait = max(10*time.Second, 2*c.wait)
+	return true
 }
 
 // Start begins the output of a new FFmpeg. start is the provider timestamp of its zero in seconds,

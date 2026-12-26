@@ -64,12 +64,13 @@ These are code or build changes currently present in the working tree.
 
 - One clock per viewing (2026-12-25; `work/types/streamclock.go`, used in `work/restream/ffmpeg.go`): when the provider drops, the next FFmpeg continues the timestamps of the last one. They start again only for the first client.
 - Nothing twice (2026-12-25, same file): on every connection the provider sends the last 20-45 seconds again, with the same timestamps. What was already sent is left out. A recorder that reconnects within 60 seconds (same address and player) continues at the last full picture it got. FFmpeg's info log gives the provider's first timestamp; without it, or if the times don't fit within 120 seconds, nothing is left out. Transcoded sources (antenna) only get the clock.
+- A stuck clock (2026-12-25): when the provider starts its clock again, FFmpeg can keep "correcting" it six times a second, and the picture plays with a hole after every sixth of a second until the channel is closed. Twelve corrections within 3 seconds start FFmpeg again on the same client connection (`clockJumps`). The wait before the next such restart doubles from 10 seconds. The last 20-45 seconds may be shown again, because the new clock can't be compared with the old one.
 - The loading clip plays once, at normal speed and on the same clock, and then each source is tried again, for as long as clients stay (`playFallbackVideo`). Before, one refused connection meant the clip forever.
 - Why:
   - Channels DVR saves the stream as it comes: a restarted clock gave recordings a wrong length and broke seeking.
   - A recording on 2026-12-24 lost its last 21 minutes to the clip after four refusals (403) within 3 seconds.
   - The same recording showed scenes two or three times after reconnects.
-- Check: `TestDropsAreSeamless` and `TestReconnectingRecorderContinues` (need ffmpeg).
+- Check: `TestDropsAreSeamless`, `TestReconnectingRecorderContinues` and `TestStuckClockRestarts` (need ffmpeg).
 
 ### `work/notify/pushover.go`
 

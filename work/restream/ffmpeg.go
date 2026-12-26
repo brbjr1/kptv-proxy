@@ -14,9 +14,21 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
+
+// clockJumps recognises an FFmpeg that corrects the source's clock without end. That can happen when
+// the provider starts its clock again: the picture then plays with a hole every sixth of a second.
+// A normal jump is one or two corrections.
+type clockJumps [12]time.Time
+
+func (j *clockJumps) stuck(now time.Time) bool {
+	copy(j[:], j[1:])
+	j[len(j)-1] = now
+	return !j[0].IsZero() && now.Sub(j[0]) < 3*time.Second
+}
 
 /**
  * streamWithFFmpeg uses ffmpeg to proxy the stream instead of Go-based restreaming
@@ -170,7 +182,15 @@ func (r *Restream) streamWithFFmpeg(streamURL string) (bool, int64) {
 
 	// Goroutine to capture and log FFmpeg stderr output
 	sourceStart := make(chan float64, 1)
+	started := time.Now()
+	var stuck atomic.Bool
+	defer func() {
+		if stuck.Load() {
+			r.Clock.Forget()
+		}
+	}()
 	go func() {
+		var jumps clockJumps
 		scanner := bufio.NewScanner(stderr)
 		for scanner.Scan() {
 			// Log FFmpeg errors/warnings as debug since we already log major errors separately
@@ -188,6 +208,12 @@ func (r *Restream) streamWithFFmpeg(streamURL string) (bool, int64) {
 				continue // the rest is noise, and has the source URL
 			}
 			logger.Debug("{restream/ffmpeg - streamWithFFmpeg} Channel %s: %s", r.Channel.Name, line)
+
+			if strings.Contains(line, "timestamp discontinuity") && !stuck.Load() && jumps.stuck(time.Now()) && r.Clock.MayRestart(time.Since(started)) {
+				logger.Warn("{restream/ffmpeg - streamWithFFmpeg} FFmpeg is stuck after the source's clock jumped on channel %s, starting it again", r.Channel.Name)
+				stuck.Store(true)
+				cancel()
+			}
 		}
 		if err := scanner.Err(); err != nil {
 			logger.Error("{restream/ffmpeg - streamWithFFmpeg} reading stderr for channel %s: %v", r.Channel.Name, err)

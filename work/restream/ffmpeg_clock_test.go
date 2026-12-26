@@ -77,6 +77,7 @@ func ffmpeg(t *testing.T, args ...string) {
 type part struct {
 	from, to float64
 	stall    bool // then the connection stays open without data; otherwise it breaks
+	stuck    bool // then a short piece comes again and again, which FFmpeg corrects each time
 }
 
 func provider(t *testing.T, parts []part) (r *Restream, feed string, requests *atomic.Int32) {
@@ -106,6 +107,9 @@ func provider(t *testing.T, parts []part) (r *Restream, feed string, requests *a
 			return
 		}
 		w.Write(data[at(parts[n-1].from):at(parts[n-1].to)])
+		for i := 0; parts[n-1].stuck && i < 40; i++ {
+			w.Write(data[at(parts[n-1].to-0.03):at(parts[n-1].to)])
+		}
 		w.(http.Flusher).Flush()
 		if !parts[n-1].stall {
 			panic(http.ErrAbortHandler) // the connection breaks, as the provider's does
@@ -151,7 +155,7 @@ func checkClock(t *testing.T, packets []packet, maxGap float64) {
 // recording must have every frame once, the loading clip only while the source was away, and a clock
 // that never jumps.
 func TestDropsAreSeamless(t *testing.T) {
-	r, feed, requests := provider(t, []part{{0, 0.4, false}, {0.25, 0.6, false}, {}, {}, {0.45, 1, true}})
+	r, feed, requests := provider(t, []part{{from: 0, to: 0.4, stall: false}, {from: 0.25, to: 0.6, stall: false}, {}, {}, {from: 0.45, to: 1, stall: true}})
 	client := &recorder{}
 	r.AddClient("dvr", client, client, false, "dvr")
 	for requests.Load() < 5 {
@@ -200,7 +204,7 @@ func TestDropsAreSeamless(t *testing.T) {
 // continues at the last full picture it got. Somebody else gets everything.
 func TestReconnectingRecorderContinues(t *testing.T) {
 	for _, viewer := range []string{"dvr", "tv"} {
-		r, _, _ := provider(t, []part{{0, 0.5, true}, {0.2, 1, true}})
+		r, _, _ := provider(t, []part{{from: 0, to: 0.5, stall: true}, {from: 0.2, to: 1, stall: true}})
 		first, second := &recorder{}, &recorder{}
 		r.AddClient("1", first, first, false, "dvr")
 		waitQuiet(first)
@@ -228,6 +232,61 @@ func TestReconnectingRecorderContinues(t *testing.T) {
 		}
 		if viewer == "tv" && again < 60 {
 			t.Errorf("a new viewer lost the start: only %d frames", again)
+		}
+	}
+}
+
+// FFmpeg keeps correcting the clock: it is started again on the same connection to the client, the
+// clock runs on, and nothing of the new start is left out.
+func TestStuckClockRestarts(t *testing.T) {
+	r, _, requests := provider(t, []part{{from: 0, to: 0.4, stall: true, stuck: true}, {from: 0.5, to: 1, stall: true}})
+	client := &recorder{}
+	r.AddClient("dvr", client, client, false, "dvr")
+	for wait := 0; requests.Load() < 2; wait++ {
+		if wait > 100 {
+			t.Fatal("FFmpeg was not started again")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	waitQuiet(client)
+	r.RemoveClient("dvr")
+	if n := requests.Load(); n != 2 {
+		t.Errorf("%d connections, want 2", n)
+	}
+	got := client.packets(t, "v:0")
+	clean := 0 // frames in a row at normal speed, at the end
+	for i := len(got) - 1; i > 0; i-- {
+		if d := got[i].at - got[i-1].at; d < 0.01 || d > 0.1 {
+			break
+		}
+		clean++
+	}
+	t.Logf("%d frames, the last %d without a hole", len(got), clean)
+	if clean < 300 { // half the feed is about 360 frames; up to a group is cut at each end
+		t.Errorf("only %d clean frames after the restart", clean)
+	}
+}
+
+func TestClockJumps(t *testing.T) {
+	now := time.Now()
+	var normal, broken clockJumps
+	for i := range 40 {
+		if normal.stuck(now.Add(time.Duration(i) * time.Second)) {
+			t.Fatal("a jump each second is not a stuck FFmpeg")
+		}
+	}
+	for i := range 12 {
+		if got := broken.stuck(now.Add(time.Duration(i) * 170 * time.Millisecond)); got != (i == 11) {
+			t.Fatalf("jump %d: stuck %v", i+1, got)
+		}
+	}
+	var c types.StreamClock
+	for _, x := range []struct {
+		ran time.Duration
+		may bool
+	}{{time.Second, true}, {5 * time.Second, false}, {11 * time.Second, true}, {15 * time.Second, false}, {21 * time.Second, true}, {6 * time.Minute, true}, {11 * time.Second, true}} {
+		if got := c.MayRestart(x.ran); got != x.may {
+			t.Errorf("after %v: %v", x.ran, got)
 		}
 	}
 }
