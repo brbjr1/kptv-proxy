@@ -1081,7 +1081,9 @@ func (sp *StreamProxy) HandleRestreamingClient(w http.ResponseWriter, r *http.Re
 	logger.Debug("{proxy/stream - HandleRestreamingClient} Channel %s: Registered client %s", channel.Name, clientID)
 
 	viewerHost, _, _ := net.SplitHostPort(r.RemoteAddr)
-	restreamer.AddClient(clientID, w, flusher, clientIsJellyfin, viewerHost+" "+r.UserAgent())
+	cw := &clientWriter{ResponseWriter: w, flusher: flusher}
+	defer cw.close()
+	restreamer.AddClient(clientID, cw, cw, clientIsJellyfin, viewerHost+" "+r.UserAgent())
 
 	// only start a watcher if one is not already running for this channel —
 	// calling StartWatching per client connection leaks semaphore slots
