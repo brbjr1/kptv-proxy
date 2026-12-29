@@ -198,6 +198,14 @@ These are not fully represented by git changes alone.
 - `work/users/middleware.go` `realIP`: believes X-Forwarded-For only from Docker's networks (NPM), and only its last entry, the one NPM adds. The first can be faked, which opened the home-only pages (`/lineup.json`).
 - `work/users/handlers.go`: 10 wrong passwords per visitor address, then a wait of up to 15 minutes, on the admin sign-in only. Player logins are not limited.
 
+## One download per channel, and safe disconnects (2026-12-28)
+
+- `work/restream/restream.go`: every streaming loop has a number (`Run`), and an older one ends when a newer one starts. A
+  recorder that reconnected during the loading clip left two loops running: both wrote the channel into one stream, so the
+  picture jumped back and broke up for 20 minutes, and two provider feeds were used. Test: `runs_test.go`.
+- `work/proxy/clientwriter.go`: a client's response is closed before its handler returns. A write after that stopped the whole
+  program ("slice bounds out of range" in net/http). Test: `clientwriter_test.go`.
+
 ## Suggested hardening
 
 - Bake desired fallback clip into image build instead of manual container copy.

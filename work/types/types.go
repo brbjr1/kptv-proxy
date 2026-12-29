@@ -86,6 +86,7 @@ type Restreamer struct {
 	SourceCache             *xsync.MapOf[string, *config.SourceConfig] // Cached URL -> source lookups to reduce per-segment source resolution overhead
 	Buffer                  *buffer.RingBuffer                         // Shared ring buffer for efficient data distribution to multiple clients
 	Running                 atomic.Bool                                // Atomic flag indicating active streaming state (true=streaming, false=stopped)
+	Run                     atomic.Int64                               // number of the newest streaming loop; older ones end
 	Ctx                     context.Context                            // Cancellable context for coordinated shutdown and timeout management
 	Cancel                  context.CancelFunc                         // Context cancellation function for graceful streaming termination
 	CurrentIndex            int32                                      // Atomic storage of currently active stream index within channel

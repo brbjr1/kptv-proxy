@@ -191,7 +191,7 @@ func (r *Restream) AddClient(id string, w http.ResponseWriter, flusher http.Flus
 
 	if !r.Running.Load() && r.Running.CompareAndSwap(false, true) {
 		logger.Debug("{restream/restream - AddClient} Channel %s: Starting", r.Channel.Name)
-		go r.Stream()
+		go r.stream(r.Run.Add(1))
 		go r.monitorClientHealth()
 		go r.StartStatsCollection()
 
@@ -285,14 +285,33 @@ func (r *Restream) stopStream() {
 
 // Stream is the main streaming loop for the restreamer.
 // It attempts to stream from preferred or fallback sources, handles failures,
-// switches streams when necessary, and manages retry logic.
+// switches streams when necessary, and manages retry logic. It replaces a loop that still runs.
 func (r *Restream) Stream() {
+	r.stream(r.Run.Add(1))
+}
+
+func (r *Restream) stream(run int64) {
+
+	// The context is replaced when a client comes back, so a loop that was busy when it was stopped
+	// can't see that there. Two loops would send two copies of the channel into one stream.
+	replaced := func() bool {
+		if r.Run.Load() == run {
+			return false
+		}
+		logger.Debug("{restream/restream - Stream} Channel %s: Replaced by a newer streaming loop, ending", r.Channel.Name)
+		return true
+	}
 
 	// Ensure panic recovery to avoid crashing the whole process
 	defer func() {
 
 		if rec := recover(); rec != nil {
 			logger.Debug("{restream/restream - Stream} Channel %s: Recovered from panic: %v", r.Channel.Name, rec)
+		}
+
+		// The state belongs to the newer loop
+		if replaced() {
+			return
 		}
 
 		// Mark restreamer as no longer running
@@ -346,6 +365,10 @@ func (r *Restream) Stream() {
 	consecutiveFailures := make(map[int]int)                                         // map of stream index → consecutive failures
 
 	for {
+		if replaced() {
+			return
+		}
+
 		// All sources failed: show the loading clip once, then try each source again, for as long as
 		// clients stay. One try per source, so a long outage doesn't auto-block the channel.
 		if totalAttempts >= maxTotalAttempts {
@@ -354,6 +377,7 @@ func (r *Restream) Stream() {
 			totalAttempts = 0
 			maxTotalAttempts = streamCount
 			consecutiveFailures = make(map[int]int)
+			continue
 		}
 
 		select {
@@ -441,6 +465,9 @@ func (r *Restream) Stream() {
 			r.Channel.Name, currentIdx, r.ManualSwitch.Load())
 
 		success, bytesTransferred := r.StreamFromSource(currentIdx)
+		if replaced() {
+			return
+		}
 
 		// Check if this was a manual switch AFTER the stream attempt
 		wasManualSwitch := r.ManualSwitch.Load()
@@ -572,6 +599,9 @@ func (r *Restream) Stream() {
 		// Sleep briefly before retry
 		select {
 		case <-r.Ctx.Done():
+			if replaced() {
+				return
+			}
 			isManualSwitch := r.ManualSwitch.Load()
 
 			if isManualSwitch {

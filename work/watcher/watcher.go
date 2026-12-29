@@ -700,8 +700,7 @@ func (sw *StreamWatcher) restartWithExistingLogic() {
 		// keeping it true for the full duration prevents RemoveClient from calling
 		// stopStream() while the new stream is starting up
 		sw.restreamer.Switching.Store(false)
-		sw.restreamer.Running.Store(false)
-		logger.Debug("{watcher - restartWithExistingLogic} Channel %s: Restart completed, running=false", sw.channelName)
+		logger.Debug("{watcher - restartWithExistingLogic} Channel %s: Restart completed", sw.channelName)
 	}()
 
 	currentIdx := int(atomic.LoadInt32(&sw.restreamer.CurrentIndex))
