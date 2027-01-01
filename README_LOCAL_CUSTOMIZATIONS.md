@@ -131,6 +131,7 @@ These are not fully represented by git changes alone.
   - exclude regex currently removes:
     - `US - Locals`
     - `US - Music`
+    - `Adult` (the login of 2027-01-01 has it; 5 streams, was 3)
 - Sapphire HTTP headers:
   - `User-Agent`: `VLC/3.0.18 LibVLC/3.0.18`
   - `Origin`: blank
