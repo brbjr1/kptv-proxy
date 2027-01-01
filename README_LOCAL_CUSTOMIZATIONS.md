@@ -215,6 +215,11 @@ These are not fully represented by git changes alone.
 - `work/handlers/hdhr.go`: `/lineup.json` needs no login, so it leaves out every channel whose source name or any group label contains "adult". Test: `hdhr_test.go`.
 - A KPTV account with no allowed sources sees every source, this one too: always fill them in.
 
+## Guide page lists every channel (2027-01-01)
+
+- `work/handlers/guide.go`: `/guide/<user>/<password>` listed only channels found in the program guide (2 of 146 for `Sapphire_Adult`).
+  Channels without guide data are now added with "No data". Test: `guide_test.go`.
+
 ## Suggested hardening
 
 - Bake desired fallback clip into image build instead of manual container copy.

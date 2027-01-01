@@ -344,7 +344,7 @@ func HandleGuidePage(sp *proxy.StreamProxy) http.HandlerFunc {
         const icon = ch.icon ? '<span class="icon-wrap"><img src="'+esc(ch.icon)+'" alt="" loading="lazy"></span>' : '<span class="icon-wrap"></span>';
         const channelMetaParts = [];
         if(ch.channelNumber) channelMetaParts.push(esc(ch.channelNumber));
-        channelMetaParts.push(esc(ch.channelId));
+        if(ch.channelId) channelMetaParts.push(esc(ch.channelId));
         channelMetaParts.push(esc(normalizeGroup(ch.groupTitle)));
         const channelMeta = channelMetaParts.join(' • ');
         const left='<div class="cell"><div class="chan">'+icon+'<div><div class="name">'+esc(ch.displayName)+'</div><div class="meta">'+channelMeta+'</div><button class="play" data-name="'+esc(ch.displayName)+'" data-url="'+esc(ch.streamUrl)+'">Preview</button></div></div></div>';
@@ -411,18 +411,13 @@ func HandleGuideData(sp *proxy.StreamProxy) http.HandlerFunc {
 			"programs": map[string][]guideProgrammeOut{},
 		}
 
-		file, _, ok := sp.Cache.GetEPGFile("merged")
-		if !ok {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(payload)
-			return
-		}
-		defer file.Close()
-
 		var doc guideXMLTV
-		if err := xml.NewDecoder(file).Decode(&doc); err != nil {
-			http.Error(w, "Failed to parse EPG", http.StatusInternalServerError)
-			return
+		if file, _, ok := sp.Cache.GetEPGFile("merged"); ok {
+			defer file.Close()
+			if err := xml.NewDecoder(file).Decode(&doc); err != nil {
+				http.Error(w, "Failed to parse EPG", http.StatusInternalServerError)
+				return
+			}
 		}
 
 		channels := make([]guideChannelOut, 0, len(doc.Channels))
@@ -474,6 +469,8 @@ func HandleGuideData(sp *proxy.StreamProxy) http.HandlerFunc {
 				TVGName:     acc.TVGName,
 			})
 		}
+
+		channels = addChannelsWithoutGuide(channels, accessible)
 
 		sortField := ""
 		sortDirection := ""
@@ -607,6 +604,30 @@ func buildGuideAccessMap(sp *proxy.StreamProxy, account *config.XCOutputAccount,
 		return true
 	})
 	return access
+}
+
+// addChannelsWithoutGuide appends the channels the program guide doesn't know, so the page lists them all.
+func addChannelsWithoutGuide(channels []guideChannelOut, accessible map[string]guideChannelAccess) []guideChannelOut {
+	listed := make(map[string]bool, len(accessible))
+	for _, ch := range channels {
+		listed[ch.DisplayName] = true
+	}
+	// accessible has the same channel under several keys (name, number, guide id)
+	for _, acc := range accessible {
+		if listed[acc.DisplayName] {
+			continue
+		}
+		listed[acc.DisplayName] = true
+		channels = append(channels, guideChannelOut{
+			DisplayName:   acc.DisplayName,
+			ChannelNumber: acc.ChannelNumber,
+			Icon:          acc.Icon,
+			StreamURL:     acc.StreamURL,
+			GroupTitle:    acc.GroupTitle,
+			TVGName:       acc.TVGName,
+		})
+	}
+	return channels
 }
 
 func parseXMLTVTime(raw string) time.Time {
