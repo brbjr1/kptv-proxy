@@ -212,7 +212,7 @@ These are not fully represented by git changes alone.
 - The source `Sapphire_Adult` is a copy of `Sapphire` (same login, so they share its 5 streams) with include `(?i)^\s*Adult\b` and no excludes.
 - `work/filter/filter.go`, `work/parser/xtremecodes.go`, `work/parser/m3u8.go`: filters and cached lists were kept by address, so
   the second source emptied the first one's list. Filters now go by their patterns, cached lists by source name too. Test: `filter_test.go`.
-- `work/handlers/hdhr.go`: `/lineup.json` needs no login, so it leaves out the group `Adult`. Test: `hdhr_test.go`.
+- `work/handlers/hdhr.go`: `/lineup.json` needs no login, so it leaves out every channel whose source name or any group label contains "adult". Test: `hdhr_test.go`.
 - A KPTV account with no allowed sources sees every source, this one too: always fill them in.
 
 ## Suggested hardening

@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"kptv-proxy/work/logger"
 	"kptv-proxy/work/proxy"
+	"kptv-proxy/work/types"
 	"kptv-proxy/work/users"
 	"kptv-proxy/work/utils"
 	"net/http"
@@ -209,7 +210,7 @@ func handleHDHRLineup(sp *proxy.StreamProxy) http.HandlerFunc {
 			hide := len(item.channel.Streams) == 0
 			for _, stream := range item.channel.Streams {
 				// Anyone on the home network can read this list, without a login.
-				hide = hide || strings.EqualFold(strings.TrimSpace(sp.GetChannelGroup(stream.Attributes)), "adult")
+				hide = hide || isAdult(stream)
 			}
 			item.channel.Mu.RUnlock()
 
@@ -239,4 +240,13 @@ func handleHDHRLineupPost() http.HandlerFunc {
 		w.WriteHeader(http.StatusOK)
 		logger.Debug("{handlers/hdhr - handleHDHRLineupPost} scan request acknowledged from %s", r.RemoteAddr)
 	}
+}
+
+// isAdult goes by the source's name and every group label, so a renamed or regrouped "Adult" stays hidden.
+func isAdult(stream *types.Stream) bool {
+	labels := stream.Attributes["group-title"] + " " + stream.Attributes["tvg-group"] + " " + stream.Attributes["kptv-original-group"]
+	if stream.Source != nil {
+		labels += " " + stream.Source.Name
+	}
+	return strings.Contains(strings.ToLower(labels), "adult")
 }
