@@ -62,7 +62,7 @@ These are code or build changes currently present in the working tree.
 - Why:
   - Variant/tracking resolution could redirect to undesirable variants for some channels.
 
-- Never a feed too many (2026-12-26; `work/restream/feeds.go`): `maxConnections` counts per login, so `Sapphire` and `Sapphire_All` share one limit, and it now also holds in FFmpeg mode (before, it was only checked without FFmpeg). A closed feed counts 4 seconds longer, because the provider frees it late. A new channel waits up to 10 seconds for a free feed, then gets a 503. A channel that is being watched keeps its feed while it reconnects.
+- Never a feed too many (2026-12-26; `work/restream/feeds.go`): `maxConnections` counts per login, so sources on one login share one limit (until 2027-01-01 `Sapphire` and the test source `Sapphire_All`, since removed), and it now also holds in FFmpeg mode (before, it was only checked without FFmpeg). A closed feed counts 4 seconds longer, because the provider frees it late. A new channel waits up to 10 seconds for a free feed, then gets a 503. A channel that is being watched keeps its feed while it reconnects.
   - Why: on 2026-12-25 22:54 and 2026-12-26 04:39 a fourth feed made the provider cut another channel, once in the middle of a recording.
   - Check: `TestFeedLimit` (needs ffmpeg).
 - One clock per viewing (2026-12-25; `work/types/streamclock.go`, used in `work/restream/ffmpeg.go`): when the provider drops, the next FFmpeg continues the timestamps of the last one. They start again only for the first client.
