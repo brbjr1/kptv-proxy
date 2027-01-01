@@ -10,6 +10,7 @@ import (
 	"kptv-proxy/work/users"
 	"kptv-proxy/work/utils"
 	"net/http"
+	"strings"
 
 	"github.com/gorilla/mux"
 )
@@ -205,10 +206,14 @@ func handleHDHRLineup(sp *proxy.StreamProxy) http.HandlerFunc {
 		// guarantees consistent alphabetical ordering across all output formats.
 		for _, item := range getSortedChannels(sp) {
 			item.channel.Mu.RLock()
-			empty := len(item.channel.Streams) == 0
+			hide := len(item.channel.Streams) == 0
+			for _, stream := range item.channel.Streams {
+				// Anyone on the home network can read this list, without a login.
+				hide = hide || strings.EqualFold(strings.TrimSpace(sp.GetChannelGroup(stream.Attributes)), "adult")
+			}
 			item.channel.Mu.RUnlock()
 
-			if empty {
+			if hide {
 				continue
 			}
 

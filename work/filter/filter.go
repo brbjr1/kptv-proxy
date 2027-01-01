@@ -41,8 +41,9 @@ func (fm *FilterManager) GetOrCreateFilter(source *config.SourceConfig) *Compile
 	fm.mu.Lock()
 	defer fm.mu.Unlock()
 
-	// Use source URL as key since it's unique
-	key := source.URL
+	// By the patterns themselves: two sources can share one URL (Sapphire and Sapphire_Adult).
+	key := strings.Join([]string{source.LiveIncludeRegex, source.LiveExcludeRegex, source.SeriesIncludeRegex,
+		source.SeriesExcludeRegex, source.VODIncludeRegex, source.VODExcludeRegex}, "\x00")
 
 	// if it already exists
 	if filter, exists := fm.filters[key]; exists {
@@ -99,14 +100,6 @@ func (fm *FilterManager) ClearFilters() {
 	fm.mu.Lock()
 	defer fm.mu.Unlock()
 	fm.filters = make(map[string]*CompiledFilter)
-}
-
-// RemoveFilter removes a specific filter
-func (fm *FilterManager) RemoveFilter(sourceURL string) {
-	logger.Debug("{filter - RemoveFilter} remove the filter for %v", sourceURL)
-	fm.mu.Lock()
-	defer fm.mu.Unlock()
-	delete(fm.filters, sourceURL)
 }
 
 // FilterStreams applies content filtering to streams

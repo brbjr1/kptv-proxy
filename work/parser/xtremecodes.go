@@ -232,7 +232,8 @@ func processSeriesBatchWorker(batch []XCSeries, seriesInclude, seriesExclude *re
 func ParseXtremeCodesAPI(httpClient *client.HeaderSettingClient, cfg *config.Config, source *config.SourceConfig, rateLimiter ratelimit.Limiter, cache *cache.Cache) []*types.Stream {
 	logger.Debug("{parser/xtremecodes - ParseXtremeCodesAPI} from %s with optimized batch processing", utils.LogURL(cfg, source.URL))
 
-	cacheKey := fmt.Sprintf("xc:%s:%s:%s", source.URL, source.Username, source.Password)
+	// The cached list is already filtered, so sources on one login need their own.
+	cacheKey := fmt.Sprintf("xc:%s:%s:%s:%s", source.Name, source.URL, source.Username, source.Password)
 	if cached, found := cache.GetXCData(cacheKey); found {
 		logger.Debug("{parser/xtremecodes - ParseXtremeCodesAPI} Using cached XC API data for %s", source.Name)
 		var streams []*types.Stream
